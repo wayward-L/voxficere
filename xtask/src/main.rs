@@ -7,11 +7,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use anyhow::{Context, anyhow, bail, ensure};
+use anyhow::{Context, ensure};
 use clap::Command as ClapCommand;
 use serde_json::Value;
 
 mod e2e;
+mod parity;
 
 /// 子命令名。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +44,16 @@ fn cli() -> ClapCommand {
         .subcommand(ClapCommand::new("licenses").about("校验依赖许可证"))
         .subcommand(ClapCommand::new("assets").about("校验资产登记"))
         .subcommand(ClapCommand::new("version").about("打印版本信息"))
-        .subcommand(ClapCommand::new("parity").about("golden 对拍（M2）"))
+        .subcommand(
+            ClapCommand::new("parity")
+                .about("golden 对拍（参考实现 + Rust 侧指纹）")
+                .arg(
+                    clap::Arg::new("update")
+                        .long("update")
+                        .action(clap::ArgAction::SetTrue)
+                        .help("重写 tests/golden/parity.json 基线"),
+                ),
+        )
         .subcommand(ClapCommand::new("e2e").about("私有 PipeWire 实例里的端到端音频测试"))
 }
 
@@ -114,7 +124,12 @@ fn main() -> ExitCode {
         Xtask::Licenses => licenses(),
         Xtask::Assets => assets(),
         Xtask::Version => version(),
-        Xtask::Parity => parity(),
+        Xtask::Parity => {
+            let update = matches
+                .subcommand_matches("parity")
+                .is_some_and(|matches| matches.get_flag("update"));
+            parity::run(&workspace_root(), update)
+        }
         Xtask::E2e => e2e::run(&workspace_root()),
     };
     match result {
@@ -339,6 +354,12 @@ fn ci() -> anyhow::Result<()> {
         ],
     )?;
     cargo_step(&root, &["test", "--workspace"])?;
+    // 对拍需要 cmake + g++；显式跳过时给出提示而不是静默略过。
+    if std::env::var_os("VOXFICERE_SKIP_PARITY").is_some() {
+        println!("parity: 按 VOXFICERE_SKIP_PARITY 跳过（参考实现需要 cmake + g++）");
+    } else {
+        parity::run(&root, false)?;
+    }
     e2e::run(&root)?;
     layers()?;
     licenses()?;
@@ -351,11 +372,4 @@ fn version() -> anyhow::Result<()> {
     println!("voxficere {}", env!("CARGO_PKG_VERSION"));
     println!("license AGPL-3.0-or-later");
     Ok(())
-}
-
-fn parity() -> anyhow::Result<()> {
-    bail!(
-        "{}",
-        anyhow!("parity 需要 reference/dfx-ref（见 docs/parity-plan.md），M2 起可用")
-    )
 }
