@@ -11,6 +11,8 @@ use anyhow::{Context, anyhow, bail, ensure};
 use clap::Command as ClapCommand;
 use serde_json::Value;
 
+mod e2e;
+
 /// 子命令名。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Xtask {
@@ -26,6 +28,8 @@ enum Xtask {
     Version,
     /// golden 对拍（依赖 reference/dfx-ref，M2 起可用）。
     Parity,
+    /// 私有 PipeWire 实例里的端到端测试。
+    E2e,
 }
 
 fn cli() -> ClapCommand {
@@ -40,6 +44,7 @@ fn cli() -> ClapCommand {
         .subcommand(ClapCommand::new("assets").about("校验资产登记"))
         .subcommand(ClapCommand::new("version").about("打印版本信息"))
         .subcommand(ClapCommand::new("parity").about("golden 对拍（M2）"))
+        .subcommand(ClapCommand::new("e2e").about("私有 PipeWire 实例里的端到端音频测试"))
 }
 
 fn subcommand_of(name: &str) -> Option<Xtask> {
@@ -50,6 +55,7 @@ fn subcommand_of(name: &str) -> Option<Xtask> {
         "assets" => Some(Xtask::Assets),
         "version" => Some(Xtask::Version),
         "parity" => Some(Xtask::Parity),
+        "e2e" => Some(Xtask::E2e),
         _ => None,
     }
 }
@@ -109,6 +115,7 @@ fn main() -> ExitCode {
         Xtask::Assets => assets(),
         Xtask::Version => version(),
         Xtask::Parity => parity(),
+        Xtask::E2e => e2e::run(&workspace_root()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -332,6 +339,7 @@ fn ci() -> anyhow::Result<()> {
         ],
     )?;
     cargo_step(&root, &["test", "--workspace"])?;
+    e2e::run(&root)?;
     layers()?;
     licenses()?;
     assets()?;

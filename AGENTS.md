@@ -40,7 +40,8 @@
 ## 提交流程
 
 ```sh
-cargo xtask ci        # 必须全绿
+cargo xtask ci        # 必须全绿（fmt + clippy + test + e2e + layers + licenses + assets）
+cargo xtask e2e       # 私有 PipeWire 实例里的端到端音频测试
 ```
 
 提交信息用 Conventional Commits；一次提交一件事。文档变更与行为变更分开提交。

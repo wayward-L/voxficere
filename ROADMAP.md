@@ -8,20 +8,21 @@
 
 验收：`cargo xtask ci` 全绿。
 
-### M1 — 图打通（主体完成，剩自动化 e2e）
+### M1 — 图打通（已完成）
 
 进程内虚拟 sink 节点（`media.class=Audio/Sink` 的捕获流）+ 播放流在同一个 data-loop
 线程里串起来；设备枚举与切换；设备消失时回落默认 sink；崩溃后恢复系统默认输出。
 
-已完成（手工验证）：
-- 虚拟 sink `voxficere` 可被应用选中，接管系统默认输出后所有应用音频都流进来；
-- `--device <名>` 用 `link-factory` 显式接到目标 sink（不依赖 session manager）；
-- 双声道无损：null-sink 监听口录音 peak 0.3、RMS L/R 0.2117/0.2114、440 Hz 主频；
+验收（`cargo xtask e2e` 自动化，私有 PipeWire 实例）：
+
+- 应用连到 `voxficere` 并把音频送到目标 sink：`pw-cat` 灌 440 Hz 正弦，
+  从 `null-sink` 监听口录回 peak 0.25、RMS ≈ 0.13、440 Hz 为唯一主频；
+- `--device <名>` 用 `link-factory` 显式接目标 sink（不依赖 session manager）；
 - 目标设备被销毁后 3 秒内重建播放流并接到新的默认设备（`rebuilds` 计数 +1）；
 - `kill -9` 后下次启动自动还原默认输出，`--restore-default` 可手动还原。
 
-剩余：`xtask e2e`（私有 PipeWire 实例 + `pw-cat` 灌 WAV + 录音比对）尚未自动化，
-目前靠手工脚本验证；设备增删的「事件推送」等 M3 命令通道落地后一起补。
+注意：接管默认输出是产品行为，离开进程时必须还原（ADR-0018/0020）。设备增删的
+「事件推送」留到 M3 命令通道一起补。
 
 ### M2 — DSP 移植
 
