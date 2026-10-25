@@ -1,1 +1,0 @@
-/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/dfx-ref.dir/link.d "CMakeFiles/dfx-ref.dir/harness/main.cpp.o" "CMakeFiles/dfx-ref.dir/harness/ptech_stub.cpp.o" -o dfx-ref  libdfx_static.a

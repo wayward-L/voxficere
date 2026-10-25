@@ -1,8 +1,0 @@
-/home/Superior/JetBrains/RustroverProjects/voxficere/reference/build/cmake/CMakeFiles/dfx_static.dir
-/home/Superior/JetBrains/RustroverProjects/voxficere/reference/build/cmake/CMakeFiles/dfx-ref.dir
-/home/Superior/JetBrains/RustroverProjects/voxficere/reference/build/cmake/CMakeFiles/edit_cache.dir
-/home/Superior/JetBrains/RustroverProjects/voxficere/reference/build/cmake/CMakeFiles/rebuild_cache.dir
-/home/Superior/JetBrains/RustroverProjects/voxficere/reference/build/cmake/CMakeFiles/list_install_components.dir
-/home/Superior/JetBrains/RustroverProjects/voxficere/reference/build/cmake/CMakeFiles/install.dir
-/home/Superior/JetBrains/RustroverProjects/voxficere/reference/build/cmake/CMakeFiles/install/local.dir
-/home/Superior/JetBrains/RustroverProjects/voxficere/reference/build/cmake/CMakeFiles/install/strip.dir
