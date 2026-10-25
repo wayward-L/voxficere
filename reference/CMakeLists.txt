@@ -60,7 +60,7 @@ target_compile_definitions(dfx_static PRIVATE
   PT_NON_MFC
   WIN32)
 # 上游是 MSVC 时代的代码：容忍它的松散写法，但错误仍然要拦。
-target_compile_options(dfx_static PRIVATE -fpermissive -w)
+target_compile_options(dfx_static PRIVATE -fpermissive -w -include "${CMAKE_CURRENT_SOURCE_DIR}/compat/dsp_int32.h")
 
 add_executable(dfx-ref harness/main.cpp harness/ptech_stub.cpp)
 target_link_libraries(dfx-ref PRIVATE dfx_static)

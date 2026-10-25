@@ -27,7 +27,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
  * FUNCTION: sloutDisplayFileAndLine()
  * DESCRIPTION:
  */
-int sloutDisplayFileAndLine(char *cp_filename, long lp_line_num)
+int sloutDisplayFileAndLine(char *cp_filename, int32_t lp_line_num)
 {
 	return(NOT_OKAY);
 }

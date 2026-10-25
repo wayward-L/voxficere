@@ -33,10 +33,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
  * DESCRIPTION:
  *
  *  Uses a passed in key to both encrypt and decrypt the passed in
- *  long value. The same key is used both for encryption and decryption.
+ *  int32_t value. The same key is used both for encryption and decryption.
  *  The first call encrypts the value, and to decrypt the value,
  *  call the function again with the same key and the encrypted value.
- *  The key is a fixed unsigned long value.
+ *  The key is a fixed uint32_t value.
  */
 int PT_DECLSPEC mthGenerateStatistics( realtype *rp_values, int i_num_vals, realtype *rp_average,
 								   realtype *rp_variance, realtype *rp_normalized_variance) 

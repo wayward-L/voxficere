@@ -441,7 +441,7 @@ int dfxpSetDfxTunedTrackPlaying(PT_HANDLE *hp_dfxp, int i_dfx_tuned_track_playin
  * DESCRIPTION:
  *   Set the total audio processed time to the given value
  */
-int dfxpSetTotalAudioProcessedTime(PT_HANDLE *hp_dfxp, unsigned long ul_msec_audio_processed_time)
+int dfxpSetTotalAudioProcessedTime(PT_HANDLE *hp_dfxp, uint32_t ul_msec_audio_processed_time)
 {
 	struct dfxpHdlType *cast_handle;
 

@@ -9,8 +9,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
+#include <string>
 
 #include "DfxDsp.h"
 
@@ -168,7 +170,9 @@ void usage() {
         "  --master-gain <db>       主增益\n"
         "  --balance <db>           平衡\n"
         "  --leveling <db>          音量均衡\n"
-        "  --filter-q <q>           滤波器 Q 倍数\n");
+        "  --filter-q <q>           滤波器 Q 倍数\n"
+        "  --save <path.fac>        把当前设置存成预设（不需要 --in/--out）\n"
+        "  --preset-name <name>     配合 --save 的预设名\n");
 }
 
 }  // namespace
@@ -177,6 +181,8 @@ int main(int argc, char **argv) {
     const char *in_path = nullptr;
     const char *out_path = nullptr;
     const char *preset_path = nullptr;
+    const char *save_path = nullptr;
+    const char *preset_name = "parity";
     int rate = 0;
     int channels = 0;
     int power = 1;
@@ -193,7 +199,8 @@ int main(int argc, char **argv) {
         const char *arg = argv[i];
         if (starts_with(arg, "--in")) { in_path = argv[++i]; }
         else if (starts_with(arg, "--out")) { out_path = argv[++i]; }
-        else if (starts_with(arg, "--preset")) { preset_path = argv[++i]; }
+        else if (std::strcmp(arg, "--preset") == 0) { preset_path = argv[++i]; }
+        else if (std::strcmp(arg, "--preset-name") == 0) { preset_name = argv[++i]; }
         else if (starts_with(arg, "--rate")) { rate = std::atoi(argv[++i]); }
         else if (starts_with(arg, "--channels")) { channels = std::atoi(argv[++i]); }
         else if (starts_with(arg, "--power")) { power = std::strcmp(argv[++i], "off") == 0 ? 0 : 1; }
@@ -203,6 +210,7 @@ int main(int argc, char **argv) {
         else if (starts_with(arg, "--balance")) { balance = std::atof(argv[++i]); }
         else if (starts_with(arg, "--leveling")) { leveling = std::atof(argv[++i]); }
         else if (starts_with(arg, "--filter-q")) { filter_q = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--save") == 0) { save_path = argv[++i]; }
         else if (starts_with(arg, "--effect")) {
             std::string spec = argv[++i];
             size_t eq = spec.find('=');
@@ -227,9 +235,83 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
-    if (in_path == nullptr || out_path == nullptr) {
+    if (save_path == nullptr && (in_path == nullptr || out_path == nullptr)) {
         usage();
         return 2;
+    }
+    if (save_path != nullptr && in_path != nullptr) {
+        usage();
+        return 2;
+    }
+
+    if (save_path != nullptr) {
+        DfxDsp dsp;
+        if (dsp.setSignalFormat(16, 2, 48000, 16) != 0) {
+            std::fprintf(stderr, "dfx-ref: setSignalFormat 失败\n");
+            return 1;
+        }
+        dsp.eqOn(eq_on != 0);
+        if (bands > 0) { dsp.setNumBands(bands); }
+        dsp.setMasterGain(static_cast<float>(master_gain));
+        dsp.setBalance(static_cast<float>(balance));
+        dsp.setVolumeLeveling(static_cast<float>(leveling));
+        dsp.setFilterQ(static_cast<float>(filter_q));
+        for (const auto &entry : effects) {
+            dsp.setEffectValue(entry.first, static_cast<float>(entry.second));
+        }
+        for (const auto &entry : eq_bands) {
+            dsp.setEqBandFrequency(entry.first, static_cast<float>(entry.second.first));
+            dsp.setEqBandBoostCut(entry.first, static_cast<float>(entry.second.second));
+        }
+        if (dsp.savePreset(widen(preset_name), widen(save_path)) != 0) {
+            std::fprintf(stderr, "dfx-ref: 保存预设失败: %s\n", save_path);
+            return 1;
+        }
+#ifndef _WIN32
+        /* valsSave() 用 Windows 的反斜杠拼路径，Linux 上会得到一个带反斜杠的文件名。 */
+        {
+            std::string joined(save_path);
+            joined += "\\";
+            joined += preset_name;
+            joined += ".fac";
+            std::string wanted(save_path);
+            wanted += "/";
+            wanted += preset_name;
+            wanted += ".fac";
+            if (std::rename(joined.c_str(), wanted.c_str()) != 0) {
+                std::fprintf(stderr, "dfx-ref: 重命名预设失败: %s\n", joined.c_str());
+                return 1;
+            }
+            /* valsSave() 在注释为空时不写那一行，而读取端假定它总存在；这里补上。 */
+            {
+                std::FILE *source = std::fopen(wanted.c_str(), "r");
+                if (source == nullptr) {
+                    std::fprintf(stderr, "dfx-ref: 无法读回预设: %s\n", wanted.c_str());
+                    return 1;
+                }
+                std::vector<std::string> lines;
+                char buffer[1024];
+                while (std::fgets(buffer, (int)sizeof(buffer), source) != nullptr) {
+                    lines.push_back(buffer);
+                }
+                std::fclose(source);
+                if (lines.size() >= 3 && lines[2].compare(0, 2, "0:") == 0) {
+                    lines.insert(lines.begin() + 2, std::string(preset_name) + "\n");
+                }
+                std::FILE *target = std::fopen(wanted.c_str(), "w");
+                if (target == nullptr) {
+                    std::fprintf(stderr, "dfx-ref: 无法重写预设: %s\n", wanted.c_str());
+                    return 1;
+                }
+                for (const auto &line : lines) {
+                    std::fputs(line.c_str(), target);
+                }
+                std::fclose(target);
+            }
+        }
+#endif
+        std::printf("dfx-ref: saved preset %s\n", save_path);
+        return 0;
     }
 
     Wav input;
@@ -269,6 +351,17 @@ int main(int argc, char **argv) {
     for (const auto &entry : eq_bands) {
         dsp.setEqBandFrequency(entry.first, static_cast<float>(entry.second.first));
         dsp.setEqBandBoostCut(entry.first, static_cast<float>(entry.second.second));
+    }
+
+    if (std::getenv("VOXFICERE_DFX_DEBUG") != nullptr) {
+        std::fprintf(stderr, "[dbg] bands=%d eqOn=%d gain=%.2f bass=%.3f eqBand3=%.3f\n",
+                     dsp.getNumEqBands(), 0, (double)dsp.getMasterGain(),
+                     (double)dsp.getEffectValue(DfxDsp::Effect::Bass), (double)dsp.getEqBandBoostCut(3));
+    }
+
+    /* 让 dfxp 把新参数下发到 DSP（setter 只改注册表/会话，需要一次格式重协商才会生效）。 */
+    if (std::getenv("VOXFICERE_DFX_REAPPLY") != nullptr) {
+        dsp.setSignalFormat(16, channels, rate, 16);
     }
 
     size_t frames = input.samples.size() / static_cast<size_t>(channels);

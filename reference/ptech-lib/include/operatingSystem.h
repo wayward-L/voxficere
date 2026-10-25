@@ -55,7 +55,7 @@ int PT_DECLSPEC operatingSystemIsXPOrHigher(int *);
 int PT_DECLSPEC operatingSystemIsWMP9orHigherInstalled(int *);
 int PT_DECLSPEC operatingSystemIsWow64(int *);
 int PT_DECLSPEC operatingSystemGetDiskInfo(wchar_t *, unsigned __int64 *, unsigned __int64 *, CSlout *);
-int PT_DECLSPEC operatingSystemGetMemoryInfo(unsigned long *, unsigned __int64 *, unsigned __int64 *, unsigned __int64 *, unsigned __int64 *, unsigned __int64 *, unsigned __int64 *, unsigned __int64 *, CSlout *);
+int PT_DECLSPEC operatingSystemGetMemoryInfo(uint32_t *, unsigned __int64 *, unsigned __int64 *, unsigned __int64 *, unsigned __int64 *, unsigned __int64 *, unsigned __int64 *, unsigned __int64 *, CSlout *);
 int PT_DECLSPEC operatingSystemRunExeWithElevatedPrivilegeIfNecessary(wchar_t *, CSlout *);
 int PT_DECLSPEC operatingSystemGetScreenWorkAreaResolution(int *, int *, CSlout *);
 int PT_DECLSPEC operatingSystemIsIdle(int, int *, CSlout *);

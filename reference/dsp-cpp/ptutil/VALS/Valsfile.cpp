@@ -202,7 +202,7 @@ int PT_DECLSPEC valsCalcDateStrings(wchar_t *wcp_filename, wchar_t *wcp_formatte
 {
 	time_t time_structure;
 	struct tm *tm_struct_ptr;
-	long seconds;
+	int32_t seconds;
 	wchar_t wcp_short_sec_str[8];
 	wchar_t wcp_sec_str[8];
 	wchar_t wcp_date_str[8];
@@ -218,9 +218,9 @@ int PT_DECLSPEC valsCalcDateStrings(wchar_t *wcp_filename, wchar_t *wcp_formatte
 		return(NOT_OKAY);
 
 	/* Calculate number of seconds since midnight */
-	seconds = (long)(tm_struct_ptr->tm_hour * 3600L) +
-				 (long)(tm_struct_ptr->tm_min * 60L) +
-				 (long)(tm_struct_ptr->tm_sec);
+	seconds = (int32_t)(tm_struct_ptr->tm_hour * 3600L) +
+				 (int32_t)(tm_struct_ptr->tm_min * 60L) +
+				 (int32_t)(tm_struct_ptr->tm_sec);
 
 	if (wcsftime(wcp_date_str, 16, L"%m%d%y", tm_struct_ptr) == 0)
 		return(NOT_OKAY);

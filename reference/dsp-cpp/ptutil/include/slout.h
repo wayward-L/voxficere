@@ -35,7 +35,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 /************************ 
  * FUNCTIONS            *
  ************************/
-int sloutDisplayFileAndLine(char *, long);
+int sloutDisplayFileAndLine(char *, int32_t);
 
 /************************ 
  * CLASSES              *

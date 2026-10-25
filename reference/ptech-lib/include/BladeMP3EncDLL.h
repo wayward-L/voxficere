@@ -44,7 +44,7 @@ extern "C" {
 
 typedef		void*			HBE_STREAM;
 typedef		HBE_STREAM				*PHBE_STREAM;
-typedef		unsigned long			BE_ERR;
+typedef		uint32_t			BE_ERR;
 
 /* error codes */
 

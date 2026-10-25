@@ -32,7 +32,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
  * path, based on the passed parameters.  It passes back both the 
  * path for the hardware DSP, and the software DSP.
  */
-int PT_DECLSPEC fileSetBackCreateTime(char *cp_fullpath, long l_time_back_in_secs, 
+int PT_DECLSPEC fileSetBackCreateTime(char *cp_fullpath, int32_t l_time_back_in_secs, 
 						  CSlout *hp_slout)
 {
 	wchar_t wcp_fullpath[PT_MAX_PATH_STRLEN];
@@ -51,7 +51,7 @@ int PT_DECLSPEC fileSetBackCreateTime(char *cp_fullpath, long l_time_back_in_sec
  * path, based on the passed parameters.  It passes back both the 
  * path for the hardware DSP, and the software DSP.
  */
-int PT_DECLSPEC fileSetBackCreateTime_Wide(wchar_t *wcp_fullpath, long l_time_back_in_secs, 
+int PT_DECLSPEC fileSetBackCreateTime_Wide(wchar_t *wcp_fullpath, int32_t l_time_back_in_secs, 
 						  CSlout *hp_slout)
 {
 	HANDLE fileh;
@@ -302,7 +302,7 @@ int PT_DECLSPEC fileCompareDates_Wide(wchar_t *wcp_fullpath1, wchar_t *wcp_fullp
 	FILETIME creation_date2;
 	FILETIME newer_date1;
 	FILETIME newer_date2;
-	long l_result;
+	int32_t l_result;
 
 	if (wcp_fullpath1 == NULL)
 		return(NOT_OKAY);

@@ -42,13 +42,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *
  * Passes back the time in seconds since 1/1/70.
  */
-int PT_DECLSPEC ptimeGetTime(long *lp_seconds)
+int PT_DECLSPEC ptimeGetTime(int32_t *lp_seconds)
 {
 	time_t secs;
 
 	time(&secs);
 	
-	*lp_seconds = (long)secs;
+	*lp_seconds = (int32_t)secs;
 	
 	return(OKAY);
 }
@@ -59,9 +59,9 @@ int PT_DECLSPEC ptimeGetTime(long *lp_seconds)
  *
  * Based on the passed unix time, passes back if it is from today.
  */
-int PT_DECLSPEC ptimeCheckIfTimeIsToday(long l_check_time, bool *bp_is_today)
+int PT_DECLSPEC ptimeCheckIfTimeIsToday(int32_t l_check_time, bool *bp_is_today)
 {
-	long l_current_time;
+	int32_t l_current_time;
 	SYSTEMTIME st_current_time;
 	SYSTEMTIME st_check_time;
 	SYSTEMTIME local_st_current_time;
@@ -104,7 +104,7 @@ int PT_DECLSPEC ptimeCheckIfTimeIsToday(long l_check_time, bool *bp_is_today)
  * Passes back the number of complete days since the 
  * time of the passed in second count.
  */
-int PT_DECLSPEC ptimeGetElapsedDays(long l_seconds, int *ip_elapsed_days)
+int PT_DECLSPEC ptimeGetElapsedDays(int32_t l_seconds, int *ip_elapsed_days)
 {
 	time_t secs;
 
@@ -122,9 +122,9 @@ int PT_DECLSPEC ptimeGetElapsedDays(long l_seconds, int *ip_elapsed_days)
  * Passes back if the first time is less than the second time (yet
  * accounts for daylight savings.
  */
-int PT_DECLSPEC ptimeCheckTimeWentForwared(long l_time1, long l_time2, int *ip_time_went_forward)
+int PT_DECLSPEC ptimeCheckTimeWentForwared(int32_t l_time1, int32_t l_time2, int *ip_time_went_forward)
 {
-   long time1_back_1_hour;
+   int32_t time1_back_1_hour;
 
    *ip_time_went_forward = IS_FALSE;
 
@@ -434,7 +434,7 @@ int PT_DECLSPEC ptimeUnixTimeToSystemTime(time_t t, LPSYSTEMTIME pst)
  * Convert the passed unix time to a formatted string for display.  Optionally, it can hide the date portion of the 
  * string if the date is the same as the current day's.
  */
-int PT_DECLSPEC ptimeUnixTimeToFormattedString(long l_timestamp, 
+int PT_DECLSPEC ptimeUnixTimeToFormattedString(int32_t l_timestamp, 
 															  bool b_hide_todays_date, 
 															  bool b_only_use_legal_filename_chars,
 															  wchar_t *wcp_word_today_translation,

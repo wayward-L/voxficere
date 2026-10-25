@@ -294,10 +294,10 @@ int vals_CalcNewMax(PT_HANDLE *hp_vals, int i_param_num, int i_element_num)
 int vals_CalcNewMaxSum1and4(PT_HANDLE *hp_vals, int i_element_num)
 {
 	struct valsHdlType *cast_handle;
-	long new_sum;
-    long new_abs_sum;
-    long max_sum;
-    long max_abs_sum;
+	int32_t new_sum;
+    int32_t new_abs_sum;
+    int32_t max_sum;
+    int32_t max_abs_sum;
 	int index;
     int store_new_max;
     
@@ -320,7 +320,7 @@ int vals_CalcNewMaxSum1and4(PT_HANDLE *hp_vals, int i_element_num)
 	 */
 	if (i_element_num != -1)
 	{
-	   new_sum = (long)(((cast_handle->factor_1_to_4) * 
+	   new_sum = (int32_t)(((cast_handle->factor_1_to_4) * 
 	                     (cast_handle->element_params)[i_element_num][1]) +
 	                     (cast_handle->element_params)[i_element_num][4]);
 	   max_sum = cast_handle->maxSum1_4.sum_scale_val;
@@ -355,7 +355,7 @@ int vals_CalcNewMaxSum1and4(PT_HANDLE *hp_vals, int i_element_num)
 	
 	for (index = 0; index < cast_handle->total_num_elements; index++)
 	{
-	   new_sum = (long)(((cast_handle->factor_1_to_4) *
+	   new_sum = (int32_t)(((cast_handle->factor_1_to_4) *
 	                     (cast_handle->element_params)[index][1]) +
 	                     (cast_handle->element_params)[index][4]);
 

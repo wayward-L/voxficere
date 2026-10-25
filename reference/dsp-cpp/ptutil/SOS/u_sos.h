@@ -95,7 +95,7 @@ struct sosHdlType {
    realtype volume_leveling_tone_lp_state[8][3]; /* Lowpass states used to estimate muffled vs clear balance */
    realtype volume_leveling_tonality_score; /* -1.0 muffled ... +1.0 clear */
    realtype volume_leveling_headroom_score; /* +1.0 ceiling pressure ... -1.0 comfortable headroom */
-   realtype volume_leveling_quiet_duration_seconds; /* How long the leveled output has continuously stayed in the very quiet region */
+   realtype volume_leveling_quiet_duration_seconds; /* How int32_t the leveled output has continuously stayed in the very quiet region */
    realtype volume_leveling_quiet_gain_floor; /* Retained gain floor after quiet boost has made the output audible */
    realtype volume_leveling_quiet_peak_history[SOS_VOLUME_LEVELING_PEAK_WINDOW_SIZE]; /* One-second output peak buckets used for the 30-second headroom window */
    realtype volume_leveling_quiet_peak_bucket_max; /* Peak accumulated in the current partial one-second bucket */

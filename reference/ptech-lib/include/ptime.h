@@ -38,9 +38,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #define PTIME_YEAR_COUNT (PTIME_DAY_COUNT * 365)
 
 /* ptime.cpp */
-int PT_DECLSPEC ptimeGetTime(long *);
-int PT_DECLSPEC ptimeGetElapsedDays(long, int *);
-int PT_DECLSPEC ptimeCheckTimeWentForwared(long, long, int *);
+int PT_DECLSPEC ptimeGetTime(int32_t *);
+int PT_DECLSPEC ptimeGetElapsedDays(int32_t, int *);
+int PT_DECLSPEC ptimeCheckTimeWentForwared(int32_t, int32_t, int *);
 int PT_DECLSPEC ptimeGetDateStr(wchar_t *, int);
 int PT_DECLSPEC ptimeGetDateAndTimeStr(wchar_t *);
 int PT_DECLSPEC ptimeGetTimeStr(wchar_t *);
@@ -48,9 +48,9 @@ int PT_DECLSPEC ptimeParseDateStr(char *, int, int *, int *, int *);
 int PT_DECLSPEC ptimeConvertMDYtoTimeT(int, int, int, time_t *);
 int PT_DECLSPEC ptimeUnixTimeToFileTime(time_t t, LPFILETIME pft);
 int PT_DECLSPEC ptimeUnixTimeToSystemTime(time_t t, LPSYSTEMTIME pst);
-int PT_DECLSPEC ptimeUnixTimeToFormattedString(long, bool, bool, wchar_t *, wchar_t *);
+int PT_DECLSPEC ptimeUnixTimeToFormattedString(int32_t, bool, bool, wchar_t *, wchar_t *);
 int PT_DECLSPEC ptimeFILETIMEToFormattedString(FILETIME*, wchar_t *);
-int PT_DECLSPEC ptimeCheckIfTimeIsToday(long, bool *);
+int PT_DECLSPEC ptimeCheckIfTimeIsToday(int32_t, bool *);
 int PT_DECLSPEC ptimeConvertSecondsToNiceText(time_t i_seconds, wchar_t * wcp_nice_text);
 
 #endif /* _PTIME_H_ */

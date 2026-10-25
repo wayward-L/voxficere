@@ -79,7 +79,7 @@ int PT_DECLSPEC operatingSystemIsWMP9orHigherInstalled(int *ip_wmp9_or_higher_in
 {
 	int wmp_version;
 	int key_exists;
-	unsigned long ul_wmp_is_installed;
+	uint32_t ul_wmp_is_installed;
 	wchar_t wcp_key_value[OPERATING_SYSTEM_REG_STR_SIZE];
 
    *ip_wmp9_or_higher_installed = IS_FALSE;
@@ -100,7 +100,7 @@ int PT_DECLSPEC operatingSystemIsWMP9orHigherInstalled(int *ip_wmp9_or_higher_in
    /* Get the WMP version number */
 	if (regReadKeyWithKeyname_String_Wide(REG_LOCAL_MACHINE,
 		    L"SOFTWARE\\Microsoft\\Active Setup\\Installed Components\\{6BF52A52-394A-11d3-B153-00C04F79FAA6}", 
-			 L"Version", &key_exists, wcp_key_value, (unsigned long)OPERATING_SYSTEM_REG_STR_SIZE) != OKAY)
+			 L"Version", &key_exists, wcp_key_value, (uint32_t)OPERATING_SYSTEM_REG_STR_SIZE) != OKAY)
 	   return(NOT_OKAY);
 
 	if (!key_exists)
@@ -191,7 +191,7 @@ int PT_DECLSPEC operatingSystemGetDiskInfo(wchar_t *wcp_directory, unsigned __in
  * DESCRIPTION:
  *
  */
-int PT_DECLSPEC operatingSystemGetMemoryInfo(unsigned long *lp_percent_in_use, 
+int PT_DECLSPEC operatingSystemGetMemoryInfo(uint32_t *lp_percent_in_use, 
 															unsigned __int64 *ip64_total_physical_in_bytes,
 															unsigned __int64 *ip64_free_physical_memory_in_bytes,
 															unsigned __int64 *ip64_total_paging_in_bytes,

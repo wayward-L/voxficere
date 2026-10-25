@@ -36,11 +36,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 int PT_DECLSPEC regCreateKeyWithKeyname_Dword_Wide(int i_key_class, 
 																	wchar_t *wcp_keypath, 
 																	wchar_t *wcp_keyname, 
-																	unsigned long ul_setting)
+																	uint32_t ul_setting)
 {
 	HKEY topkey;
 	HKEY subkey;
-	unsigned long key_disposition;
+	uint32_t key_disposition;
 
 	if (wcp_keypath == NULL)
 	   return(NOT_OKAY);
@@ -64,7 +64,7 @@ int PT_DECLSPEC regCreateKeyWithKeyname_Dword_Wide(int i_key_class,
 		   return(NOT_OKAY);
 
 	/* Set value */
-	if(RegSetValueExW(subkey, wcp_keyname, 0, REG_DWORD, (CONST BYTE *)&ul_setting, sizeof(unsigned long)) != ERROR_SUCCESS)
+	if(RegSetValueExW(subkey, wcp_keyname, 0, REG_DWORD, (CONST BYTE *)&ul_setting, sizeof(uint32_t)) != ERROR_SUCCESS)
 		return(NOT_OKAY);
 
 	if(RegCloseKey(subkey) != ERROR_SUCCESS )
@@ -87,7 +87,7 @@ int PT_DECLSPEC regCreateKeyWithKeyname_String_Wide(int i_key_class,
 {
 	HKEY topkey;
 	HKEY subkey;
-	unsigned long key_disposition;
+	uint32_t key_disposition;
 	int i_num_bytes;
 
 	if (wcp_keypath == NULL)
@@ -143,7 +143,7 @@ int PT_DECLSPEC regReadKeyWithKeyname_String_Wide(int i_key_class,
 																  wchar_t *wcp_keyname, 
 																  int *ip_key_exists_flag, 
 																  wchar_t *wcp_data, 
-																  unsigned long ul_buffer_size)
+																  uint32_t ul_buffer_size)
 {
 	HKEY hkey;
 	int error_code;
@@ -195,12 +195,12 @@ int PT_DECLSPEC regReadKeyWithKeyname_Dword_Wide(int i_key_class,
 																 wchar_t *wcp_subkey, 
 																 wchar_t *wcp_keyname, 
 																 int *ip_key_exists_flag, 
-																 unsigned long *ulp_value)
+																 uint32_t *ulp_value)
 {
 	HKEY hkey;
 	int error_code;
 	DWORD dw_type;
-	unsigned long ul_size;
+	uint32_t ul_size;
 
 	*ip_key_exists_flag = IS_FALSE;
 
@@ -223,7 +223,7 @@ int PT_DECLSPEC regReadKeyWithKeyname_Dword_Wide(int i_key_class,
 	if (error_code != ERROR_SUCCESS)
 		return(OKAY);
 
-	ul_size = sizeof(unsigned long);
+	ul_size = sizeof(uint32_t);
 	if (RegQueryValueExW(hkey, wcp_keyname, 0, &dw_type, (LPBYTE)ulp_value, &ul_size) != ERROR_SUCCESS)
 		return(OKAY);
 

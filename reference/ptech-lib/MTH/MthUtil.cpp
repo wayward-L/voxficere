@@ -243,7 +243,7 @@ void PT_DECLSPEC mthCalcQuantDelta(realtype r_range_min, realtype r_range_max, i
 realtype PT_DECLSPEC mthCalcRoundedValue(realtype r_input_value, realtype r_delta, 
 							 realtype r_output_min, realtype r_output_max)
 {                      
-       long l_tmp;
+       int32_t l_tmp;
        realtype r_tmp;
        r_tmp = (realtype)(r_input_value / r_delta);
        /* Compensate for truncation offset (different for pos and neg) */
@@ -251,7 +251,7 @@ realtype PT_DECLSPEC mthCalcRoundedValue(realtype r_input_value, realtype r_delt
          	r_tmp += (realtype)0.5;
        else
            	r_tmp -= (realtype)0.5;
-       l_tmp = (long)r_tmp;
+       l_tmp = (int32_t)r_tmp;
        
        r_tmp = (realtype)(l_tmp * r_delta);
        
@@ -370,7 +370,7 @@ int PT_DECLSPEC mthRoundRealToInt(realtype r_input_value, int *ip_output_value)
  */
 int PT_DECLSPEC mthCalcIterativeAverage(realtype r_average_to_date, 
 													 realtype r_new_data_value,
-													 long l_total_number_of_data_values,
+													 int32_t l_total_number_of_data_values,
 													 realtype *rp_new_average)
 {
 	double new_val;
@@ -507,7 +507,7 @@ int PT_DECLSPEC mthIsLong(char *cp_string, int *ip_is_long)
  * FUNCTION: mthIsLong_Wide()
  * DESCRIPTION:
  *
- * Pass back if the passed string is a long int. 
+ * Pass back if the passed string is a int32_t int. 
  */
 int PT_DECLSPEC mthIsLong_Wide(wchar_t *wcp_string, int *ip_is_long)
 {

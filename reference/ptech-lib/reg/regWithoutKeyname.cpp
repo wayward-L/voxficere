@@ -186,7 +186,7 @@ int PT_DECLSPEC regCreateKey_Wide(int i_key_class, wchar_t *wcp_keyname, wchar_t
 {
 	HKEY topkey;
 	HKEY subkey;
-	unsigned long key_disposition;
+	uint32_t key_disposition;
 	int i_num_bytes;
 
 	if (wcp_keyname == NULL)
@@ -231,7 +231,7 @@ int PT_DECLSPEC regCreateKey_Wide(int i_key_class, wchar_t *wcp_keyname, wchar_t
  */
 int PT_DECLSPEC regReadKey(int i_key_class, char *cp_keyname, 
 									int *ip_key_exists_flag, char *cp_data,
-									unsigned long ul_buffer_size)
+									uint32_t ul_buffer_size)
 {
 	wchar_t wcp_keyname[PT_MAX_GENERIC_STRLEN];
 	wchar_t wcp_data[PT_MAX_GENERIC_STRLEN];
@@ -267,7 +267,7 @@ int PT_DECLSPEC regReadKey(int i_key_class, char *cp_keyname,
  */
 int PT_DECLSPEC regReadKey_Wide(int i_key_class, wchar_t *wcp_keyname, 
 									int *ip_key_exists_flag, wchar_t *wcp_data,
-									unsigned long ul_buffer_size)
+									uint32_t ul_buffer_size)
 {
 	HKEY hkey;
 	int error_code;
@@ -325,7 +325,7 @@ int PT_DECLSPEC regCreateKeyTest_Wide(int i_key_class, wchar_t *wcp_keyname, wch
 {
 	HKEY topkey;
 	HKEY subkey;
-	unsigned long key_disposition;
+	uint32_t key_disposition;
 	int i_num_bytes;
 
 	if (wcp_keyname == NULL)

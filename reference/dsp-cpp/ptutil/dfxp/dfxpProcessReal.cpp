@@ -48,6 +48,15 @@ extern "C" {
  *
  *   NOTE: This processing is always done in-place.
  */
+
+static void vox_trace_nan(const char *tag, realtype *samples, int count, int channels)
+{
+	if (getenv("VOXFICERE_DFX_TRACE") == nullptr) return;
+	int total = count * channels, nan_count = 0;
+	for (int i = 0; i < total; ++i) if (samples[i] != samples[i]) nan_count++;
+	fprintf(stderr, "[trace] %s nan=%d first=%.6f\n", tag, nan_count, (double)samples[0]);
+}
+
 int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_num_sample_sets, int i_reorder)
 {
 	struct dfxpHdlType *cast_handle;
@@ -169,6 +178,8 @@ int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_nu
 		}
 	}
 
+	vox_trace_nan("after-eq", rp_samples, i_num_sample_sets, cast_handle->num_channels_out);
+
 	// Binaural processing to map 6/8 channel signal to stereo for headphone usage.
 	// For stereo input, adds depth to stereo output.
 	//
@@ -190,6 +201,8 @@ int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_nu
 				return(NOT_OKAY);
 		}
 	}
+
+	vox_trace_nan("after-binaural", rp_samples, i_num_sample_sets, cast_handle->num_channels_out);
 
 	/* Set the stereo in and out modes */
 	if (cast_handle->num_channels_out == 1)
@@ -352,7 +365,7 @@ int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_nu
 		/* First do a pass on the buffer to make sure all the values are in legal range */
 		if (!b_lean_and_mean)
 		{
-			if (realSampleForceLegalValues_ArrayOnly(rp_buf, (long)total_buffer_length) != OKAY)
+			if (realSampleForceLegalValues_ArrayOnly(rp_buf, (int32_t)total_buffer_length) != OKAY)
 				return(NOT_OKAY);
 		}
 
@@ -363,7 +376,7 @@ int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_nu
 				(cast_handle->slout1)->Message_Wide(FIRST_LINE, L"dfxpModifyRealtypeSamples(): Calling comProcessWaveBuffer() : Case 1 or 2");
 			
 			
-			if (comProcessWaveBuffer(cast_handle->com_hdl_front, (long *)rp_buf, &tmp_float, (long)i_num_sample_sets, 
+			if (comProcessWaveBuffer(cast_handle->com_hdl_front, (int32_t *)rp_buf, &tmp_float, (int32_t)i_num_sample_sets, 
                                stereo_in_mode, stereo_out_mode, cast_handle->internal_rate_ratio,(int)COM_32_BIT_FLOAT_SAMPLES) != OKAY)
 				return(NOT_OKAY);
 			
@@ -375,14 +388,14 @@ int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_nu
 			if ((cast_handle->trace.mode) && (!cast_handle->trace.i_process_real_samples_done))
 				(cast_handle->slout1)->Message_Wide(FIRST_LINE, L"dfxpModifyRealtypeSamples(): Calling comProcessWaveBuffer() : Case 4");
 
-			if (comProcessWaveBuffer(cast_handle->com_hdl_front, (long *)rp_channels, &tmp_float, (long)i_num_sample_sets, 
+			if (comProcessWaveBuffer(cast_handle->com_hdl_front, (int32_t *)rp_channels, &tmp_float, (int32_t)i_num_sample_sets, 
                                IS_TRUE, IS_TRUE, cast_handle->internal_rate_ratio, (int)COM_32_BIT_FLOAT_SAMPLES) != OKAY)
 				return(NOT_OKAY);
 
 			rp_channels += 2 * i_num_sample_sets;
 			if( rear_nonzero )
 			{
-				if (comProcessWaveBuffer(cast_handle->com_hdl_rear, (long *)rp_channels, &tmp_float, (long)i_num_sample_sets, 
+				if (comProcessWaveBuffer(cast_handle->com_hdl_rear, (int32_t *)rp_channels, &tmp_float, (int32_t)i_num_sample_sets, 
 											 IS_TRUE, IS_TRUE, cast_handle->internal_rate_ratio, (int)COM_32_BIT_FLOAT_SAMPLES) != OKAY)
 					return(NOT_OKAY);
 			}
@@ -394,14 +407,14 @@ int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_nu
 			if ((cast_handle->trace.mode) && (!cast_handle->trace.i_process_real_samples_done))
 				(cast_handle->slout1)->Message_Wide(FIRST_LINE, L"dfxpModifyRealtypeSamples(): Calling comProcessWaveBuffer() : Case 6");
 
-			if (comProcessWaveBuffer(cast_handle->com_hdl_front, (long *)rp_channels, &tmp_float, (long)i_num_sample_sets, 
+			if (comProcessWaveBuffer(cast_handle->com_hdl_front, (int32_t *)rp_channels, &tmp_float, (int32_t)i_num_sample_sets, 
                                IS_TRUE, IS_TRUE, cast_handle->internal_rate_ratio, (int)COM_32_BIT_FLOAT_SAMPLES) != OKAY)
 				return(NOT_OKAY);
 
 			rp_channels += 2 * i_num_sample_sets;
 			if( center_nonzero )
 			{
-				if (comProcessWaveBuffer(cast_handle->com_hdl_center, (long *)rp_channels, &tmp_float, (long)i_num_sample_sets, 
+				if (comProcessWaveBuffer(cast_handle->com_hdl_center, (int32_t *)rp_channels, &tmp_float, (int32_t)i_num_sample_sets, 
 											 IS_FALSE, IS_FALSE, cast_handle->internal_rate_ratio, (int)COM_32_BIT_FLOAT_SAMPLES) != OKAY)
 					return(NOT_OKAY);
 			}
@@ -409,7 +422,7 @@ int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_nu
 			rp_channels += i_num_sample_sets;
 			if( sub_nonzero )
 			{
-				if (comProcessWaveBuffer(cast_handle->com_hdl_subwoofer, (long *)rp_channels, &tmp_float, (long)i_num_sample_sets, 
+				if (comProcessWaveBuffer(cast_handle->com_hdl_subwoofer, (int32_t *)rp_channels, &tmp_float, (int32_t)i_num_sample_sets, 
 											 IS_FALSE, IS_FALSE, cast_handle->internal_rate_ratio, (int)COM_32_BIT_FLOAT_SAMPLES) != OKAY)
 					return(NOT_OKAY);
 			}
@@ -417,7 +430,7 @@ int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_nu
 			rp_channels += i_num_sample_sets;
 			if( rear_nonzero )
 			{
-				if (comProcessWaveBuffer(cast_handle->com_hdl_rear, (long *)rp_channels, &tmp_float, (long)i_num_sample_sets, 
+				if (comProcessWaveBuffer(cast_handle->com_hdl_rear, (int32_t *)rp_channels, &tmp_float, (int32_t)i_num_sample_sets, 
 											 IS_TRUE, IS_TRUE, cast_handle->internal_rate_ratio, (int)COM_32_BIT_FLOAT_SAMPLES) != OKAY)
 					return(NOT_OKAY);
 			}
@@ -430,14 +443,14 @@ int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_nu
 			if ((cast_handle->trace.mode) && (!cast_handle->trace.i_process_real_samples_done))
 				(cast_handle->slout1)->Message_Wide(FIRST_LINE, L"dfxpModifyRealtypeSamples(): Calling comProcessWaveBuffer() : Case 8");
 
-			if (comProcessWaveBuffer(cast_handle->com_hdl_front, (long *)rp_channels, &tmp_float, (long)i_num_sample_sets, 
+			if (comProcessWaveBuffer(cast_handle->com_hdl_front, (int32_t *)rp_channels, &tmp_float, (int32_t)i_num_sample_sets, 
                                IS_TRUE, IS_TRUE, cast_handle->internal_rate_ratio, (int)COM_32_BIT_FLOAT_SAMPLES) != OKAY)
 				return(NOT_OKAY);
 
 			rp_channels += 2 * i_num_sample_sets;
 			if( center_nonzero )
 			{
-				if (comProcessWaveBuffer(cast_handle->com_hdl_center, (long *)rp_channels, &tmp_float, (long)i_num_sample_sets, 
+				if (comProcessWaveBuffer(cast_handle->com_hdl_center, (int32_t *)rp_channels, &tmp_float, (int32_t)i_num_sample_sets, 
 											 IS_FALSE, IS_FALSE, cast_handle->internal_rate_ratio, (int)COM_32_BIT_FLOAT_SAMPLES) != OKAY)
 					return(NOT_OKAY);
 			}
@@ -445,7 +458,7 @@ int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_nu
 			rp_channels += i_num_sample_sets;
 			if( sub_nonzero )
 			{
-				if (comProcessWaveBuffer(cast_handle->com_hdl_subwoofer, (long *)rp_channels, &tmp_float, (long)i_num_sample_sets, 
+				if (comProcessWaveBuffer(cast_handle->com_hdl_subwoofer, (int32_t *)rp_channels, &tmp_float, (int32_t)i_num_sample_sets, 
 											 IS_FALSE, IS_FALSE, cast_handle->internal_rate_ratio, (int)COM_32_BIT_FLOAT_SAMPLES) != OKAY)
 					return(NOT_OKAY);
 			}
@@ -453,7 +466,7 @@ int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_nu
 			rp_channels += i_num_sample_sets;
 			if( rear_nonzero )
 			{
-				if (comProcessWaveBuffer(cast_handle->com_hdl_rear, (long *)rp_channels, &tmp_float, (long)i_num_sample_sets, 
+				if (comProcessWaveBuffer(cast_handle->com_hdl_rear, (int32_t *)rp_channels, &tmp_float, (int32_t)i_num_sample_sets, 
 											 IS_TRUE, IS_TRUE, cast_handle->internal_rate_ratio, (int)COM_32_BIT_FLOAT_SAMPLES) != OKAY)
 					return(NOT_OKAY);
 			}
@@ -461,7 +474,7 @@ int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_nu
 			rp_channels += 2 * i_num_sample_sets;
 			if( side_nonzero )
 			{
-				if (comProcessWaveBuffer(cast_handle->com_hdl_side, (long *)rp_channels, &tmp_float, (long)i_num_sample_sets, 
+				if (comProcessWaveBuffer(cast_handle->com_hdl_side, (int32_t *)rp_channels, &tmp_float, (int32_t)i_num_sample_sets, 
 											 IS_TRUE, IS_TRUE, cast_handle->internal_rate_ratio, (int)COM_32_BIT_FLOAT_SAMPLES) != OKAY)
 					return(NOT_OKAY);
 			}
@@ -579,6 +592,17 @@ int dfxpModifyRealtypeSamples(PT_HANDLE *hp_dfxp, realtype *rp_samples, int i_nu
 		(cast_handle->slout1)->Message_Wide(FIRST_LINE, L"dfxpModifyRealtypeSamples(): Success");
 
 	cast_handle->trace.i_process_real_samples_done = IS_TRUE;
+
+	if (getenv("VOXFICERE_DFX_TRACE") != nullptr) {
+		int nan_count = 0, nz = 0;
+		int total = i_num_sample_sets * cast_handle->num_channels_out;
+		for (int idx = 0; idx < total; ++idx) {
+			if (rp_samples[idx] != rp_samples[idx]) nan_count++;
+			if (rp_samples[idx] != 0.0) nz++;
+		}
+		fprintf(stderr, "[trace] real out total=%d nz=%d nan=%d first=%.6f\n",
+		        total, nz, nan_count, (double)rp_samples[0]);
+	}
 
 	return(OKAY);
 }

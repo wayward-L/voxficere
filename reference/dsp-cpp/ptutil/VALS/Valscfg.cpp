@@ -356,7 +356,7 @@ int PT_DECLSPEC valsCfgGetMinUserPreset(PT_HANDLE *hp_vals_cfg, int *ip_min_user
  * DESCRIPTION:
  *  Pass back the time when the last preset was saved. (Seconds since 1/1/70)
  */
-int PT_DECLSPEC valsCfgGetPresetSaveTime(PT_HANDLE *hp_vals_cfg, long *lp_preset_save_time)
+int PT_DECLSPEC valsCfgGetPresetSaveTime(PT_HANDLE *hp_vals_cfg, int32_t *lp_preset_save_time)
 {
 	struct valsCfgHdlType *cast_handle;
 
@@ -470,7 +470,7 @@ int PT_DECLSPEC valsCfgSetMinUserPreset(PT_HANDLE *hp_vals_cfg, int i_min_user_p
  * DESCRIPTION:
  *   Sets the time that the last preset was saved. (Seconds since 1/1/70).
  */
-int PT_DECLSPEC valsCfgSetPresetSaveTime(PT_HANDLE *hp_vals_cfg, long l_preset_save_time)
+int PT_DECLSPEC valsCfgSetPresetSaveTime(PT_HANDLE *hp_vals_cfg, int32_t l_preset_save_time)
 {
 	struct valsCfgHdlType *cast_handle;
 

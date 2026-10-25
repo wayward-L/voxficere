@@ -72,7 +72,7 @@ int DfxDspPrivate::loadPreset(std::wstring preset_file_full_path)
 
 	/* Store the preset num in the registry */
 	// SHOULD LET JUCE REMEMBER CURRENT PRESET SELECTION
-	//if (writeRegistrySessionLongValue((long)i_prelst_index, DFXG_REGISTRY_CURRENT_PRESET_NUM_WIDE) != OKAY)
+	//if (writeRegistrySessionLongValue((int32_t)i_prelst_index, DFXG_REGISTRY_CURRENT_PRESET_NUM_WIDE) != OKAY)
 	//return(NOT_OKAY);
 
 	/* Store the new clean preset settigns */
@@ -535,7 +535,7 @@ return(OKAY);
 // If it does not exist , set the current preset to be the default one
 if (!preset_exists)
 {
-if (dfxg_WriteRegistrySessionLongValue(hp_dfxg, (long)DFXG_DEFAULT_PRESET_INDEX, DFXG_REGISTRY_CURRENT_PRESET_NUM_WIDE) != OKAY)
+if (dfxg_WriteRegistrySessionLongValue(hp_dfxg, (int32_t)DFXG_DEFAULT_PRESET_INDEX, DFXG_REGISTRY_CURRENT_PRESET_NUM_WIDE) != OKAY)
 return(NOT_OKAY);
 }
 
