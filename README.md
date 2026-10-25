@@ -8,7 +8,8 @@ Linux 重写：保持音频处理对等，UI 与平台接缝完全重做。
 
 ## 状态
 
-**M0（骨架）**。目前仓库里只有工程结构、门禁与决策记录；音频链路从 M1 开始。
+**M1（音频图打通，手工验证通过）**。虚拟输出设备 `voxficere` 能把系统音频接进来、
+经环形缓冲送到选定设备；DSP 还是直通（M2 起移植）。
 
 ## 构建
 
@@ -18,7 +19,16 @@ cargo xtask layers      # 只跑分层检查
 cargo run -p voxficere -- --help
 ```
 
-要求：Rust ≥ 1.90（edition 2024）、Linux、PipeWire ≥ 1.0（M1 起）。
+要求：Rust ≥ 1.90（edition 2024）、Linux、PipeWire ≥ 1.0 + WirePlumber。
+
+```sh
+# 运行（会接管系统默认输出，退出时还原）
+cargo run -p voxficere -- --device null-sink --duration 10
+# 只跑控制命令，不碰音频图
+cargo run -p voxficere -- --command '{"id":"app.status"}'
+# 万一崩溃残留，手动还原系统默认输出
+cargo run -p voxficere -- --restore-default
+```
 
 ## 结构
 

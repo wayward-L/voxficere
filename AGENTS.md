@@ -45,6 +45,14 @@ cargo xtask ci        # 必须全绿
 
 提交信息用 Conventional Commits；一次提交一件事。文档变更与行为变更分开提交。
 
+## 运行时约定
+
+- 运行时会**接管系统默认输出**（`default.audio.sink = voxficere`），退出时还原；
+  崩溃残留由 `$XDG_STATE_HOME/voxficere/state.toml` 记录并在下次启动时修复。
+- 排查「没声音」先跑 `voxficere --restore-default`。
+- 路由不走 session manager：播放流不带 `AUTOCONNECT`，链路由 `link-factory` 显式
+  建立（ADR-0019）。改动这块前先读 `docs/decisions.md`。
+
 ## 环境变量 / 路径
 
 - 配置：`$XDG_CONFIG_HOME/voxficere/config.toml`

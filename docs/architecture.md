@@ -9,11 +9,21 @@
                  ↓
             processAudio(f32 流水)
                  ↓
-        [播放流 Stream/Output/Audio]  ──target.object──→ [真实 sink：扬声器/耳机/蓝牙]
+        [播放流 Stream/Output/Audio] ──link-factory 显式链路──→ [真实 sink：扬声器/耳机/蓝牙]
 ```
 
 两条流在同一个 data-loop 线程里串联：捕获流每 quantum 收到 N 帧 → 交给 DSP → 写进
 播放流。真实设备是 driver，我们的 sink 节点是 follower，因此不漂移、不需要自适应重采样。
+
+`target.object` / `pw_stream_connect(id)` 在本机（Deepin 25 + WirePlumber 0.5）会被
+忽略，流一律被接回默认设备，所以链路由我们自己用 `link-factory` 建、自己拆（ADR-0019）。
+
+## 默认输出接管
+
+系统默认输出必须指向 `voxficere`，否则没有任何应用会把音频送进来（per-app 选择在
+本机不成立，见 ADR-0018）。启动时写 `default.audio.sink` 元数据并记下原值；正常退出
+写回原值。崩溃时原值记在 `$XDG_STATE_HOME/voxficere/state.toml`（含 pid），下次启动
+发现 pid 已死就先还原，也可以 `voxficere --restore-default` 手动还原。
 
 ## 线程模型
 
@@ -23,6 +33,9 @@
 | 控制线程 | 处理命令、构造新快照并发布、持久化 | 直接触碰音频缓冲 |
 | UI 线程（egui） | 订阅事件、渲染、把用户操作变成命令 | 直接调用 DSP |
 | 控制通道线程 | 读 JSONL 请求、回写响应与事件 | — |
+| registry 线程（main-loop） | 设备增删、默认设备元数据、重建播放流与链路 | 阻塞音频线程 |
+
+链路与设备只在 main-loop 线程上重建；音频线程只做环形缓冲搬运，不参与路由决策。
 
 参数发布：控制侧把整套参数打包成不可变 `DspConfig`，原子发布；音频线程每 quantum 读
 一次。结构不变只更新系数（20 ms 平滑）；band 数/开关变化时用预分配状态就地重建。
@@ -94,3 +107,4 @@ model     (L0)      → serde
 3. 音频线程零分配、零锁、零日志。
 4. 任何文件损坏都不导致崩溃。
 5. 设备消失自动回落，不静默停止。
+6. 进程退出（含异常退出后的下次启动）必须把系统默认输出还原，绝不把用户留在无声状态。

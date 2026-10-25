@@ -181,3 +181,40 @@ CLI（吃 `.fac` + WAV，吐处理后 WAV）。产品二进制不含它，只被
 两次运行 bit-identical」，先把编译器差异钉死。
 被否：Wine 跑原 Windows 二进制（依赖闭源驱动与 GUI，数值参考不可靠）、不编 C++ 只照
 文档重写（等于放弃对拍）。
+
+## ADR-0018 接管系统默认输出（推翻 ADR-0003 的「不改用户配置」）
+
+Q3 选的是「进程内虚拟 sink」，当时假设应用可以 per-app 选到 `voxficere`。M1 实测：
+WirePlumber 0.5 的 `find-defined-target.lua` 只按 `object.serial`（数字）匹配
+`target.object`，`pw-cat --target <名字>` 与 `pw_stream_connect(Some(id))` 在本机全部
+被忽略，流一律接回默认设备。因此「所有应用音频都经过 voxficere」只能靠**把虚拟 sink
+设为系统默认输出**实现。
+
+做法：启动时 `Metadata.set_property(0, "default.audio.sink", {"name":"voxficere"})`，
+记下原值；退出写回。代价是这是一个全局可见的状态改变，必须做得可恢复（ADR-0020）。
+被否：让用户手动改默认设备（违背 Q1 的产品承诺）、WirePlumber 配置片段（要改系统
+文件且 Deepin 有自己的 conffile）。
+
+## ADR-0019 用 link-factory 显式建链路
+
+既然 session manager 的自动连接不可控，路由就自己来：播放流建流时不带
+`AUTOCONNECT`（否则默认设备是自己时会成环），拿到两侧端口（`output_FL/FR` →
+`playback_FL/FR`）后用 `core.create_object::<pw::link::Link>("link-factory", …)` 建
+链路，重建前先 `destroy_object` 拆旧链。端口按名字排 `FL`/`FR`，两侧都齐了才接，
+避免单声道。
+
+另注：虚拟 sink 节点的端口叫 `playback_FL/FR`（in）与 `monitor_FL/FR`（out），
+应用接进来是 `pw-link <应用>:output_FL voxficere:playback_FL`。
+
+## ADR-0020 崩溃恢复与运行状态文件
+
+`kill -9` 会留下 `default.audio.sink = voxficere`，而节点随进程消失，之后所有新流
+都被接到不存在的节点 —— 用户直接静音。因此：
+
+- `$XDG_STATE_HOME/voxficere/state.toml` 记 `schema`、`pid`、`previous_default`；
+- 启动时若 `pid` 指向的进程已不存在，先把默认输出还原再接管；
+- `--restore-default` 手动还原（不需要启动音频图）；
+- 正常退出写回原值并删除状态文件。
+
+还原走 `crates/audio-io/src/restore.rs`：等 `default` 元数据出现（2 秒超时）后写
+`default.audio.sink`，并 flush 150 ms，避免进程先退出、请求没发出去。

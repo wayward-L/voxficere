@@ -8,14 +8,20 @@
 
 验收：`cargo xtask ci` 全绿。
 
-### M1 — 图打通（当前；最大不确定性，最先撞）
+### M1 — 图打通（主体完成，剩自动化 e2e）
 
-进程内虚拟 sink 节点（`media.class=Audio/Sink` 的捕获流）+ 播放流（`target.object`
-指向选定的真实 sink）在同一个 data-loop 线程里串起来；设备枚举与切换；设备消失时回落
-默认 sink 并通知；PipeWire 断开重连自动重建图。
+进程内虚拟 sink 节点（`media.class=Audio/Sink` 的捕获流）+ 播放流在同一个 data-loop
+线程里串起来；设备枚举与切换；设备消失时回落默认 sink；崩溃后恢复系统默认输出。
 
-验收：应用能选到「voxficere」并听到声音；`xtask` 的端到端测试（私有 PipeWire 实例 +
-`pw-cat` 灌 WAV + 抓输出）通过；拔掉输出设备后 3 秒内自动回落且有事件推送。
+已完成（手工验证）：
+- 虚拟 sink `voxficere` 可被应用选中，接管系统默认输出后所有应用音频都流进来；
+- `--device <名>` 用 `link-factory` 显式接到目标 sink（不依赖 session manager）；
+- 双声道无损：null-sink 监听口录音 peak 0.3、RMS L/R 0.2117/0.2114、440 Hz 主频；
+- 目标设备被销毁后 3 秒内重建播放流并接到新的默认设备（`rebuilds` 计数 +1）；
+- `kill -9` 后下次启动自动还原默认输出，`--restore-default` 可手动还原。
+
+剩余：`xtask e2e`（私有 PipeWire 实例 + `pw-cat` 灌 WAV + 录音比对）尚未自动化，
+目前靠手工脚本验证；设备增删的「事件推送」等 M3 命令通道落地后一起补。
 
 ### M2 — DSP 移植
 
