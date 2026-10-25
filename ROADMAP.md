@@ -24,7 +24,10 @@
 注意：接管默认输出是产品行为，离开进程时必须还原（ADR-0018/0020）。设备增删的
 「事件推送」留到 M3 命令通道一起补。
 
-### M2 — DSP 移植
+### M2 — DSP
+
+进度：EQ 已移植并 bit-exact（`cargo xtask stage-eq`，36 组，−120 dBFS 门限已进 CI）；下一步按
+`docs/parity-plan.md` 顺序移植 Maximizer/Dly8 → Aural/Wide/Lex → Play → 频谱。 移植
 
 `reference/` 下把上游 `dsp/` 编成离线参考 CLI（`dfx-ref`），再逐模块移植到
 `crates/dsp`；`cargo xtask parity` 做模块级对拍。

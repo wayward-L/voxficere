@@ -13,19 +13,19 @@ use anyhow::{Context, anyhow, bail, ensure};
 use serde_json::{Value, json};
 
 /// 对拍用的信号。
-const INPUTS: &[(&str, InputKind)] = &[
+pub(crate) const INPUTS: &[(&str, InputKind)] = &[
     ("sine-440", InputKind::Sine(440.0, 0.3)),
     ("sine-80", InputKind::Sine(80.0, 0.3)),
     ("multi", InputKind::Multi),
     ("noise", InputKind::Noise),
 ];
 
-const RATE: u32 = 48_000;
-const CHANNELS: u16 = 2;
+pub(crate) const RATE: u32 = 48_000;
+pub(crate) const CHANNELS: u16 = 2;
 const SECONDS: f64 = 1.0;
 
 #[derive(Debug, Clone, Copy)]
-enum InputKind {
+pub(crate) enum InputKind {
     /// 单一正弦（频率 Hz，幅度 0..1）。
     Sine(f64, f64),
     /// 三音叠加，检查带内响应。
@@ -210,7 +210,7 @@ pub fn run(root: &Path, update: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn ensure_reference(root: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn ensure_reference(root: &Path) -> anyhow::Result<PathBuf> {
     let reference_dir = root.join("reference");
     let build_dir = reference_dir.join("build/cmake");
     let binary = build_dir.join("dfx-ref");
@@ -379,7 +379,7 @@ fn parse_main_index(line: &str) -> Option<usize> {
     Some(index)
 }
 
-fn render(kind: &InputKind) -> Vec<f32> {
+pub(crate) fn render(kind: &InputKind) -> Vec<f32> {
     let frames = (f64::from(RATE) * SECONDS) as usize;
     let mut data = Vec::with_capacity(frames * usize::from(CHANNELS));
     let mut state = 0x1234_5678_u32;
@@ -407,8 +407,7 @@ fn render(kind: &InputKind) -> Vec<f32> {
             // 右声道用不同相位，便于发现左右颠倒。
             let value = if channel == 1 && matches!(kind, InputKind::Sine(..)) {
                 let shifted = sample * 0.5;
-                let quantized = (shifted.clamp(-1.0, 1.0) * f64::from(i16::MAX)).round() as i16;
-                quantized
+                (shifted.clamp(-1.0, 1.0) * f64::from(i16::MAX)).round() as i16
             } else {
                 quantized
             };
@@ -418,7 +417,12 @@ fn render(kind: &InputKind) -> Vec<f32> {
     data
 }
 
-fn write_wav(path: &Path, samples: &[f32], rate: u32, channels: u16) -> anyhow::Result<()> {
+pub(crate) fn write_wav(
+    path: &Path,
+    samples: &[f32],
+    rate: u32,
+    channels: u16,
+) -> anyhow::Result<()> {
     let data_len = samples.len() * 2;
     let mut bytes = Vec::with_capacity(44 + data_len);
     bytes.extend_from_slice(b"RIFF");
@@ -442,7 +446,7 @@ fn write_wav(path: &Path, samples: &[f32], rate: u32, channels: u16) -> anyhow::
     Ok(())
 }
 
-fn read_wav(path: &Path) -> anyhow::Result<Vec<f32>> {
+pub(crate) fn read_wav(path: &Path) -> anyhow::Result<Vec<f32>> {
     let bytes = fs::read(path).with_context(|| format!("读取 {}", path.display()))?;
     ensure!(bytes.len() >= 44, "{} 不是合法 WAV", path.display());
     ensure!(
@@ -452,12 +456,18 @@ fn read_wav(path: &Path) -> anyhow::Result<Vec<f32>> {
     );
     let mut offset = 12_usize;
     let mut data: Option<&[u8]> = None;
+    let mut format = 1_u16;
+    let mut bits = 16_u16;
     while offset + 8 <= bytes.len() {
         let id = &bytes[offset..offset + 4];
         let size = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into()?) as usize;
         let start = offset + 8;
         if start + size > bytes.len() {
             break;
+        }
+        if id == b"fmt " && size >= 16 {
+            format = u16::from_le_bytes(bytes[start..start + 2].try_into()?);
+            bits = u16::from_le_bytes(bytes[start + 14..start + 16].try_into()?);
         }
         if id == b"data" {
             data = Some(&bytes[start..start + size]);
@@ -466,10 +476,17 @@ fn read_wav(path: &Path) -> anyhow::Result<Vec<f32>> {
         offset = start + size + (size % 2);
     }
     let data = data.ok_or_else(|| anyhow!("{} 里没有 data 块", path.display()))?;
+    if format == 3 && bits == 32 {
+        let mut samples = Vec::with_capacity(data.len() / 4);
+        for chunk in data.as_chunks::<4>().0 {
+            samples.push(f32::from_le_bytes(*chunk));
+        }
+        return Ok(samples);
+    }
     let mut samples = Vec::with_capacity(data.len() / 2);
-    for chunk in data.chunks_exact(2) {
-        let value = i16::from_le_bytes([chunk[0], chunk[1]]);
-        samples.push(f32::from(value) / f32::from(i16::MAX));
+    for chunk in data.as_chunks::<2>().0 {
+        let value = i16::from_le_bytes(*chunk);
+        samples.push(f32::from(value) / 32768.0);
     }
     Ok(samples)
 }
@@ -555,10 +572,10 @@ fn sha256_hex(samples: &[f32]) -> String {
         message.push(0);
     }
     message.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in message.chunks_exact(64) {
+    for chunk in message.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (index, word) in chunk.chunks_exact(4).enumerate() {
-            w[index] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        for (index, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[index] = u32::from_be_bytes(*word);
         }
         for index in 16..64 {
             let s0 = w[index - 15].rotate_right(7)

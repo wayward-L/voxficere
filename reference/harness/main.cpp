@@ -15,8 +15,18 @@
 #include <string>
 
 #include "DfxDsp.h"
+#include "GraphicEq.h"
 
 namespace {
+
+/* 单个模块的离线处理：直接调该模块的公开 API，绕开整条 DFX 链。
+ * 这样 Rust 侧移植可以对拍同一模块，而不受其它模块影响。 */
+int run_stage(const char *stage,
+              const char *in_path,
+              const char *out_path,
+              int bands,
+              const std::vector<std::pair<int, std::pair<double, double>>> &eq_bands,
+              double filter_q);
 
 struct Wav {
     uint32_t sample_rate = 0;
@@ -135,6 +145,44 @@ bool save_wav(const char *path, const Wav &wav, std::string *error) {
     return ok;
 }
 
+bool save_wav_float(const char *path, const std::vector<float> &samples, uint32_t sample_rate,
+                    uint16_t channels, std::string *error) {
+    FILE *file = std::fopen(path, "wb");
+    if (file == nullptr) {
+        *error = std::string("打不开输出文件: ") + path;
+        return false;
+    }
+    uint32_t data_bytes = static_cast<uint32_t>(samples.size() * 4);
+    unsigned char header[44] = {};
+    std::memcpy(header, "RIFF", 4);
+    uint32_t riff_size = 36 + data_bytes;
+    std::memcpy(header + 4, &riff_size, 4);
+    std::memcpy(header + 8, "WAVEfmt ", 8);
+    uint32_t fmt_size = 16;
+    std::memcpy(header + 16, &fmt_size, 4);
+    uint16_t format = 3; /* IEEE float */
+    std::memcpy(header + 20, &format, 2);
+    std::memcpy(header + 22, &channels, 2);
+    std::memcpy(header + 24, &sample_rate, 4);
+    uint32_t byte_rate = sample_rate * channels * 4u;
+    std::memcpy(header + 28, &byte_rate, 4);
+    uint16_t block_align = static_cast<uint16_t>(channels * 4u);
+    std::memcpy(header + 32, &block_align, 2);
+    uint16_t bits = 32;
+    std::memcpy(header + 34, &bits, 2);
+    std::memcpy(header + 36, "data", 4);
+    std::memcpy(header + 40, &data_bytes, 4);
+    bool ok = std::fwrite(header, 1, sizeof(header), file) == sizeof(header);
+    if (ok && !samples.empty()) {
+        ok = std::fwrite(samples.data(), 4, samples.size(), file) == samples.size();
+    }
+    std::fclose(file);
+    if (!ok) {
+        *error = "写输出文件失败";
+    }
+    return ok;
+}
+
 std::wstring widen(const char *text) {
     std::wstring out;
     for (const char *p = text; p != nullptr && *p != '\0'; ++p) {
@@ -172,7 +220,98 @@ void usage() {
         "  --leveling <db>          音量均衡\n"
         "  --filter-q <q>           滤波器 Q 倍数\n"
         "  --save <path.fac>        把当前设置存成预设（不需要 --in/--out）\n"
-        "  --preset-name <name>     配合 --save 的预设名\n");
+        "  --preset-name <name>     配合 --save 的预设名\n"
+        "  --stage <name>           只跑单个模块（目前支持 eq）\n"
+        "  --float                  模块输出写成 32 位浮点 WAV（对拍用，避免 16 位量化）\n");
+}
+
+/* 模块级处理：EQ。 */
+int run_stage(const char *stage,
+              const char *in_path,
+              const char *out_path,
+              int bands,
+              const std::vector<std::pair<int, std::pair<double, double>>> &eq_bands,
+              double filter_q,
+              bool out_float) {
+    if (in_path == nullptr || out_path == nullptr) {
+        usage();
+        return 2;
+    }
+    if (std::strcmp(stage, "eq") != 0) {
+        std::fprintf(stderr, "未知模块: %s（目前只有 eq）\n", stage);
+        return 2;
+    }
+
+    Wav wav;
+    std::string error;
+    if (!load_wav(in_path, &wav, &error)) {
+        std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+        return 1;
+    }
+
+    const int num_bands = bands > 0 ? bands : 10;
+    PT_HANDLE *eq = nullptr;
+    if (GraphicEqNew(&eq, num_bands, 0, nullptr) != OKAY) {
+        std::fprintf(stderr, "dfx-ref: GraphicEqNew 失败\n");
+        return 1;
+    }
+    GraphicEqSetFilterQ(eq, static_cast<float>(filter_q));
+    for (const auto &entry : eq_bands) {
+        /* GraphicEq 的段号是 1 基的（见 GraphicEqSet.cpp 的 i_section_num = i_band_num - 1）。 */
+        const int band_number = entry.first + 1;
+        if (GraphicEqSetBandFreq(eq, band_number, entry.second.first) != OKAY) {
+            std::fprintf(stderr, "dfx-ref: 设置第 %d 段频率失败\n", band_number);
+            GraphicEqFreeUp(&eq);
+            return 1;
+        }
+        if (GraphicEqSetBandBoostCut(eq, band_number, entry.second.second) != OKAY) {
+            std::fprintf(stderr, "dfx-ref: 设置第 %d 段增益失败\n", band_number);
+            GraphicEqFreeUp(&eq);
+            return 1;
+        }
+    }
+    /* 注意：不要再调 GraphicEqReCalcAllBandCoeffs()。它会用「频响数组」重算所有段，
+       而 GraphicEqSetBandBoostCut 只写 sos 段、不写该数组，等于把刚设好的增益抹成 0。 */
+
+    const size_t frames = wav.samples.size() / wav.channels;
+    std::vector<float> in(frames * wav.channels);
+    std::vector<float> out(frames * wav.channels);
+    const float scale = 1.0f / 32768.0f;
+    for (size_t i = 0; i < in.size(); ++i) {
+        in[i] = static_cast<float>(wav.samples[i]) * scale;
+    }
+    if (GraphicEqProcess(eq, in.data(), out.data(), static_cast<int>(frames),
+                         wav.channels, static_cast<float>(wav.sample_rate)) != OKAY) {
+        std::fprintf(stderr, "dfx-ref: GraphicEqProcess 失败\n");
+        GraphicEqFreeUp(&eq);
+        return 1;
+    }
+    GraphicEqFreeUp(&eq);
+
+    if (out_float) {
+        for (size_t i = 0; i < out.size(); ++i) {
+            if (!(out[i] == out[i])) { out[i] = 0.0f; }
+        }
+        if (!save_wav_float(out_path, out, wav.sample_rate, wav.channels, &error)) {
+            std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+            return 1;
+        }
+        std::printf("dfx-ref: stage=eq bands=%d frames=%zu float\n", num_bands, frames);
+        return 0;
+    }
+    for (size_t i = 0; i < out.size(); ++i) {
+        float value = out[i];
+        if (!(value == value)) { value = 0.0f; }
+        if (value > 1.0f) { value = 1.0f; }
+        if (value < -1.0f) { value = -1.0f; }
+        wav.samples[i] = static_cast<int16_t>(std::lround(value * 32767.0f));
+    }
+    if (!save_wav(out_path, wav, &error)) {
+        std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+        return 1;
+    }
+    std::printf("dfx-ref: stage=eq bands=%d frames=%zu\n", num_bands, frames);
+    return 0;
 }
 
 }  // namespace
@@ -182,6 +321,8 @@ int main(int argc, char **argv) {
     const char *out_path = nullptr;
     const char *preset_path = nullptr;
     const char *save_path = nullptr;
+    const char *stage = nullptr;
+    bool out_float = false;
     const char *preset_name = "parity";
     int rate = 0;
     int channels = 0;
@@ -204,13 +345,15 @@ int main(int argc, char **argv) {
         else if (starts_with(arg, "--rate")) { rate = std::atoi(argv[++i]); }
         else if (starts_with(arg, "--channels")) { channels = std::atoi(argv[++i]); }
         else if (starts_with(arg, "--power")) { power = std::strcmp(argv[++i], "off") == 0 ? 0 : 1; }
-        else if (starts_with(arg, "--eq")) { eq_on = std::strcmp(argv[++i], "off") == 0 ? 0 : 1; }
+        else if (std::strcmp(arg, "--eq") == 0) { eq_on = std::strcmp(argv[++i], "off") == 0 ? 0 : 1; }
         else if (starts_with(arg, "--bands")) { bands = std::atoi(argv[++i]); }
         else if (starts_with(arg, "--master-gain")) { master_gain = std::atof(argv[++i]); }
         else if (starts_with(arg, "--balance")) { balance = std::atof(argv[++i]); }
         else if (starts_with(arg, "--leveling")) { leveling = std::atof(argv[++i]); }
         else if (starts_with(arg, "--filter-q")) { filter_q = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--save") == 0) { save_path = argv[++i]; }
+        else if (std::strcmp(arg, "--stage") == 0) { stage = argv[++i]; }
+        else if (std::strcmp(arg, "--float") == 0) { out_float = true; }
         else if (starts_with(arg, "--effect")) {
             std::string spec = argv[++i];
             size_t eq = spec.find('=');
@@ -242,6 +385,10 @@ int main(int argc, char **argv) {
     if (save_path != nullptr && in_path != nullptr) {
         usage();
         return 2;
+    }
+
+    if (stage != nullptr) {
+        return run_stage(stage, in_path, out_path, bands, eq_bands, filter_q, out_float);
     }
 
     if (save_path != nullptr) {

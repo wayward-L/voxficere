@@ -543,6 +543,19 @@ int PT_DECLSPEC sosProcessBuffer(PT_HANDLE* hp_sos, realtype* rp_in_buf, realtyp
     if ((i_num_channels != 1) && (i_num_channels != 2))
         return(NOT_OKAY);
 
+    if (getenv("VOXFICERE_EQ_TRACE") != NULL)
+    {
+        fprintf(stderr, "[sos] active=%d ch=%d mg=%.6g bl=%.6g br=%.6g\n",
+                cast_handle->num_active_sections, i_num_channels,
+                (double)cast_handle->master_gain,
+                (double)cast_handle->balance_left, (double)cast_handle->balance_right);
+        for (int si = 0; si < cast_handle->num_active_sections; si++)
+            fprintf(stderr, "[sos] sec[%d] on=%d b0=%.8g b1=%.8g a2=%.8g\n", si,
+                    (int)cast_handle->section_on_flag[si],
+                    (double)((cast_handle->sections)[si].b0),
+                    (double)((cast_handle->sections)[si].b1),
+                    (double)((cast_handle->sections)[si].a2));
+    }
     k = 0;
     for (j = 0; j < i_num_sample_sets; j++)
     {

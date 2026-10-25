@@ -789,6 +789,7 @@ dependencies = [
  "clap",
  "serde_json",
  "toml",
+ "voxficere-dsp",
 ]
 
 [[package]]

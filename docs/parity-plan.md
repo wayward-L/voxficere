@@ -72,3 +72,29 @@ pub trait Stage {
 
 `AudioBlock` 是 `&mut [f32]` 的 planar 视图；所有状态预分配，`process` 零分配
 （`assert_no_alloc` 断言）。上游 int16 定点在 Rust 内部统一 f32，对拍点放在模块边界。
+## 进度：EQ（Peq / GraphicEq）已对拍通过
+
+EQ 是第一个移植完成的模块，`crates/dsp/src/eq.rs` 与 C++ 参考在 36 组用例上
+**逐样本 bit-identical**（残差 `-inf`）。方法固定下来，后续模块照此办理：
+
+1. 参考侧加模块级入口：`dfx-ref --stage <name> --float ...`，只调那一块，不经过整链。
+2. Rust 侧读同一份 WAV（先把夹具量化成它的实际输入），同参数处理，逐样本比对。
+3. `cargo xtask stage-eq` 跑 36 组（6 种设置 × 4 种输入），门限 −120 dBFS，已接入 `cargo xtask ci`。
+
+移植中踩到、且必须记住的上游细节：
+
+- 5/10/15/20/31 段走**固定频率表**，不是指数间距。10 段是历史遗留网格
+  62.5/115.734/214.311/396.85/734.867/1360.79/2519.84/4666.12/8640.48/16000 Hz
+  （既有预设是按它做的），Q≈1.5993；只有其它段数才用 `20 Hz..20 kHz` 指数间距。
+- Q 由 `(max/min)^(1/(n-1))` 得到：`Q = sqrt(r)/(r-1) * Q_multiplier`，下限 1.0。
+- `realtype` 与 `biqdRealtype` **都是 float**（`codedefs.h:150`、`filt.h:24`），
+  只有 `tan/sqrt/pow/atan2/asin` 走 double 再截断回 float。Rust 侧必须逐句复刻这个
+  精度顺序（包括 `sqrt(2.0)` 先落 float、`1.0f/a0` 是 float 除法），否则残差停在
+  −95…−115 dBFS，看得见但过不了门限。
+- 段号是 **1 基**（C API），Rust 侧 0 基，测试驱动里要 +1。
+- 参数解析用 `strcmp` 精确匹配：`--eq` 是 `--eq-band` 的前缀，`starts_with` 会吞参数。
+
+参考实现的调试开关（环境变量，默认关）：
+
+- `VOXFICERE_EQ_TRACE=1`：`sosProcessBuffer` 打印每段 `on/b0/b1/a2`。
+- `VOXFICERE_DFX_TRACE=1`：`DfxDspPrivate::processAudio` 打印输出非零样本数。

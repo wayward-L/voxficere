@@ -301,6 +301,9 @@ int PT_DECLSPEC GraphicEqSetBandBoostCut(PT_HANDLE *hp_GraphicEq, int i_band_num
 	if( r_boost_cut < -GRAPHIC_EQ_DEFAULT_MAX_BOOST_OR_CUT )
 		r_boost_cut = -GRAPHIC_EQ_DEFAULT_MAX_BOOST_OR_CUT;
 
+	if (getenv("VOXFICERE_EQ_TRACE") != NULL)
+		fprintf(stderr, "[setboost] band=%d section=%d boost=%g array=%g\n", i_band_num, i_section_num,
+		        (double)r_boost_cut, (double)rp_boost_array[i_section_num]);
 	/* If section boost/cut has changed, recalc the section */
 	if( r_boost_cut != rp_boost_array[i_section_num] )
 	{

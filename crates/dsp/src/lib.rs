@@ -8,6 +8,10 @@
 //! 硬约束（`AGENTS.md`）：本 crate 不依赖任何 IO；`Stage::process` 里零分配、零锁、
 //! 零日志；内部统一 f32 流水（上游 int16 定点只作为对拍参考）。
 
+pub mod eq;
+
+pub use eq::GraphicEq;
+
 /// planar（声道优先）音频块视图。
 ///
 /// `data` 布局为 `[ch0 的 frames 个样本][ch1 的 frames 个样本]...`。

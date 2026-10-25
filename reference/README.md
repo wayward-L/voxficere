@@ -77,3 +77,15 @@ cmake --build build/cmake -j
 
 - `Jazz.fac` + 48 kHz/2ch 440 Hz 正弦：`frames=48000 peak=0.996368 rms=0.033780 checksum=7c2f4fb948ab515b`
 - 同一输入连续两次运行，输出文件逐字节相同（作为 golden 生成的前提）。
+
+## 模块级入口与调试开关
+
+`dfx-ref --stage eq` 只跑图形 EQ 那一块（`GraphicEqNew` → 设置频段 → `GraphicEqProcess`），
+用于和 `crates/dsp/src/eq.rs` 做模块级对拍；配 `--float` 输出 32 位 float WAV，避免 16 位
+量化把残差压在 −96 dBFS。
+
+调试开关（都不影响正常构建）：
+
+- `VOXFICERE_EQ_TRACE=1`：在 `sosProcessBuffer` 打印每段 `on/b0/b1/a2`；
+  在 `GraphicEqSetBandBoostCut` 打印段号、增益与响应数组里的旧值。
+- `VOXFICERE_DFX_TRACE=1`：在 `DfxDspPrivate::processAudio` 打印输出非零样本数。

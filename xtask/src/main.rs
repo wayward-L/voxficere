@@ -13,6 +13,7 @@ use serde_json::Value;
 
 mod e2e;
 mod parity;
+mod stage_eq;
 
 /// 子命令名。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,8 @@ enum Xtask {
     Parity,
     /// 私有 PipeWire 实例里的端到端测试。
     E2e,
+    /// EQ 模块级对拍：Rust `GraphicEq` 对 `dfx-ref --stage eq`。
+    StageEq,
 }
 
 fn cli() -> ClapCommand {
@@ -55,6 +58,7 @@ fn cli() -> ClapCommand {
                 ),
         )
         .subcommand(ClapCommand::new("e2e").about("私有 PipeWire 实例里的端到端音频测试"))
+        .subcommand(ClapCommand::new("stage-eq").about("EQ 模块级对拍：Rust GraphicEq 对 dfx-ref"))
 }
 
 fn subcommand_of(name: &str) -> Option<Xtask> {
@@ -66,6 +70,7 @@ fn subcommand_of(name: &str) -> Option<Xtask> {
         "version" => Some(Xtask::Version),
         "parity" => Some(Xtask::Parity),
         "e2e" => Some(Xtask::E2e),
+        "stage-eq" => Some(Xtask::StageEq),
         _ => None,
     }
 }
@@ -131,6 +136,7 @@ fn main() -> ExitCode {
             parity::run(&workspace_root(), update)
         }
         Xtask::E2e => e2e::run(&workspace_root()),
+        Xtask::StageEq => stage_eq::run(&workspace_root()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -359,6 +365,7 @@ fn ci() -> anyhow::Result<()> {
         println!("parity: 按 VOXFICERE_SKIP_PARITY 跳过（参考实现需要 cmake + g++）");
     } else {
         parity::run(&root, false)?;
+        stage_eq::run(&root)?;
     }
     e2e::run(&root)?;
     layers()?;
