@@ -1,0 +1,19 @@
+[package]
+name = "voxficere-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "voxficere-cli"
+path = "src/main.rs"
+
+[dependencies]
+voxficere-automation.workspace = true
+voxficere-engine.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

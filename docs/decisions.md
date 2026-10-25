@@ -1,0 +1,183 @@
+# 设计决策记录（ADR）
+
+拷问阶段（17 题）的结论与理由。**改决策请改这里并注明日期，不要只改代码。**
+
+## ADR-0001 产品形态：系统级虚拟声卡
+
+所有应用的音频都经过 voxficere。不做「单应用音效增强器」。
+理由：这是 FxSound 的产品语义，也是唯一能兑现「系统级增强」的做法。
+
+## ADR-0002 平台：只做 Linux
+
+用户否决了 Windows + Linux 双一等公民。
+连带结论：WASAPI 设备层、注册表、Advanced Installer、闭源驱动、ARM/x86 变体全部出局；
+DfxDsp 成为唯一需要移植的核心资产；macOS 出局。
+X11 与 Wayland 都要原生适配（见 ADR-0004）。
+
+## ADR-0003 接管方式：进程内虚拟 sink 节点
+
+voxficere 以 PipeWire 客户端身份暴露 `media.class=Audio/Sink` 节点，应用把
+voxficere 当成一个输出设备；我们收到各流后处理，再渲染到用户选定的真实 sink。
+
+被否方案：
+- `module-null-sink` + 改配置：需要用户配置、破坏「零外部配置」。
+- 插在真实设备前做 filter-chain：会架空「输出设备选择」语义。
+
+副作用：`cpal` 不够用（它不能创建虚拟 sink 节点），必须用 `pipewire` crate。
+
+## ADR-0004 进程形态：单进程 egui 应用
+
+引擎内嵌在 GUI 进程里；另有 `--headless` 与 `voxficere-cli` 走同一命令通道；UI 薄到
+只读引擎状态。
+被否：双进程 daemon（虚拟 sink 生命周期会在崩溃时留下孤儿节点）、DTK/Qt 外壳、纯 daemon。
+
+平台细节：X11 用 `XGrabKey`（`x11rb`）做全局热键；Wayland 走 portal；托盘用 SNI
+（`ksni`），两端通用。
+
+## ADR-0005 DSP 移植路线：Rust 重写 + C++ 参考对拍
+
+逐模块重写，同时把上游 C++ 编成离线参考 CLI 做 golden 对拍。
+验收：模块级样本对拍，定点模块 bit-exact（或 ≤1 LSB），浮点化模块残差 ≤ −120 dBFS。
+Rust 内部全 f32 流水（不保持 int16 定点），对拍点放在模块边界。
+
+可行性依据（已核实）：`dsp/` 共 34,862 行 C/C++，**零 SIMD 内联汇编**
+（`_mm_*`/`__asm` 0 命中），跨平台位精确可达；`ptutil/dfxp` 里
+`RegOpenKey|CoCreate|CreateFileW|GetModuleHandle|HeapAlloc` 调用数为 **0**，
+Windows 依赖只剩 `windows.h` 的 typedef、`MessageBoxA/W`、以及 `File.h` 里的文件函数。
+仓库自带 `ptComSftDfx/ComsftwrCPP.cpp` 软件 COM 桩。
+
+## ADR-0006 v1 功能边界：音频面对等，UI 从简
+
+包含：power；5 效果（fidelity/clarity、ambience、surround、dynamic boost、bass，各
+0–10）；EQ 5/10/15/20/31 段 + 每段频率 + filter Q + ±12 dB；balance ±20；master gain
+±20；volume leveling 0–4；频谱输出；单一主界面；托盘/热键；CLI。
+不含：可视化、29 语言、Lite/Full 双皮肤、MCP。全量版本写进 ROADMAP 终态。
+
+## ADR-0007 工程结构：siblings 形状 + 两处偏离
+
+workspace = `crates/*` + `apps/*` + `xtask`，resolver 3，edition 2024，rust-version 1.90，
+`cargo xtask ci` 一道门禁。
+
+**偏离一**：不引入 `craft-libs`。pin 外部 git rev 会把 UI 演进绑在别人的节奏上；
+v1 直接用 `egui` + 自建 `theme::Tokens`。
+
+**偏离二**：真 L0 只有纯数据 crate。`audio-io` 依赖 PipeWire 绑定，归 L2。
+若最终必须碰 `pw-sys`，单开 `voxficere-pw-ffi`（`unsafe_code = "deny"`，每个 block
+带 `SAFETY:` 注释），并先加一条 ADR。
+
+分层（`xtask layers` 强制）：`model`(L0) → `format`/`dsp`(L1) → `audio-io`(L2) →
+`engine`(L4) → `automation`(L5) → `ui-egui`(L6) → `apps`(L7)。
+比初稿调整的一点：`model` 提到 L0，因为它被 `format` 依赖，放着会形成 L2→L1 的反向依赖。
+
+产品显示名：`voxficere`（全小写）。
+
+## ADR-0008 许可证与资产
+
+- workspace license = `AGPL-3.0-or-later`（上游每文件写「version 3 … or any later
+  version」），根目录放 AGPLv3 全文，每个 `.rs` 带 SPDX 头。
+- **直接复用**上游 SVG 图标、29 语言文案、`.fac` 内置预设（AGPL 允许），逐项登记在
+  `ATTRIBUTION.md`；不重画、不重写，把时间留给 DSP 对拍与 PipeWire 图。
+- 字体：删掉 Gilroy（商业字体不可分发）；Latin 用 Inter（OFL），CJK/阿/泰走系统字体
+  回退（Deepin 自带 Noto CJK），仓库只提交 Inter 与其 OFL 许可证。
+- 门禁：`cargo xtask licenses`（AGPL 兼容性）、`cargo xtask assets`（资产登记完整性）。
+
+## ADR-0009 持久化与预设格式
+
+- 原生预设 `.vxf`（TOML，带 schema 版本），`.fac` 仅作导入/导出交换格式，不做原生。
+  理由：`.fac` 是 1990 年代定长文本（6 个 Main 值 + 7 个整数 + 每段 EQ 的 CF/Boost-Cut），
+  无 schema、写错即静默损坏、没有空间放版本号与元数据。
+- 配置 `$XDG_CONFIG_HOME/voxficere/config.toml`；易变状态
+  `$XDG_STATE_HOME/voxficere/state.toml`；用户预设 `$XDG_DATA_HOME/voxficere/presets/`。
+- 原子写入；文件损坏时回落默认值且**不崩**（有回归测试：故意写坏配置）。
+- 上游 `.fac` 不含 balance / master gain / filter Q / volume leveling —— 这些是全局
+  设置（原版存 Windows 注册表），不进预设。
+
+行为约定：输出设备消失（拔耳机/切 sink）时回落到系统默认 sink 并弹一次通知，不静默
+停止处理。
+
+## ADR-0010 PipeWire 接线、时钟与延迟
+
+单客户端双流：`Audio/Sink` 捕获节点（应用往里渲染）+ `Stream/Output/Audio` 播放流
+（`target.object` 指向真实 sink），两条流在**同一个 data-loop 线程**里串联
+`processAudio`。虚拟 sink 协商成 f32、采样率跟随真实设备（重采样交给 PipeWire）；
+入口只做 S16/S32/F64 → f32。
+
+时钟：真实设备是 driver，我们的 sink 节点是 follower，两侧同 driver → 不漂移，不需要
+自适应重采样。延迟目标 10–20 ms（quantum 256 @48 kHz ≈ 5.33 ms），暴露为可调项；
+实测稳态延迟 > 30 ms 才考虑服务端模块方案（被否，因为它要装进
+`/usr/lib/pipewire-0.3` 并重启守护进程，破坏「单进程、零外部配置」）。
+
+可行性依据：`pw-loopback` 就是用客户端里的 `media.class=Audio/Sink` capture 流装出
+虚拟 sink，所以纯 `pipewire` crate 够用，大概率不需要 `pw-sys`。
+
+语义：**不阻止**用户在应用里直接选真实 sink（那是绕过增强，不是错误），但 UI 明确提示，
+并在引擎里统计「当前有无流经过我们」。不做「把真实 sink 藏起来」的激进接管。
+
+## ADR-0011 实时线程与参数发布
+
+不可变快照 + 原子发布：控制侧构造 `DspConfig`，音频线程每 quantum 读一次；结构没变
+只更新系数（~20 ms 平滑斜坡防 zipper noise），band 数/开关变了就用**预分配**的最大
+尺寸状态（31 段 × 8 声道）就地重建，全程零分配零锁。
+
+被否：命令队列（能精确在 quantum 边界应用，但要自己维护积压与失败回报，复杂度高一档）；
+mutex + try_lock（会在 RT 线程上随机静音一帧）。
+
+配套：预设切换做 10 ms 交叉淡化；参数拖拽实时生效（不做松手才生效）。RT 安全写进 CI：
+音频线程禁止分配/加锁/日志/serde，`assert_no_alloc` 断言。
+
+## ADR-0012 控制通道
+
+Unix domain socket `$XDG_RUNTIME_DIR/voxficere/control.sock`（0600），JSONL 双工：
+请求 `{"id":"dsp.set_effect","params":{},"seq":1}`，响应 `{"seq":1,"ok":true,"result":{}}`，
+事件 `{"event":"state.changed",...}`（频谱也走通道，按 30–60 Hz 合并推送）。
+
+被否：TCP JSONL（本地无认证的 TCP 端口等于把控制权给同机任意进程）、D-Bus（冗长）。
+另留 `--control-tcp <port>` + 强制 token 作为可选项（默认关闭）。
+
+**UI 不是特权客户端**：拖滑块与 CLI 执行 `dsp.set_effect` 走完全相同的路径，状态永远一致，
+且「UI 绕过引擎直接改 DSP」在架构上不可能。
+
+`--headless` 无 UI 时，PipeWire 断开重连自动重建图并保持参数。
+
+## ADR-0013 测试与门禁
+
+`cargo xtask ci` 四段：
+1. 单元 + golden 对拍（`xtask parity` 调 C++ 参考生成 `*.f32` 样本）。
+2. 集成：控制通道发命令，断言引擎状态与预设往返不丢字段。
+3. PipeWire 端到端：私有实例（`PIPEWIRE_RUNTIME_DIR` + `module-null-sink`）+
+   `voxficere --headless` + `pw-cat` 灌 WAV + 互相关算延迟与幅频。
+4. 性能与 RT 安全：criterion 单 quantum 处理 < 预算 20%；`assert_no_alloc`。
+
+缺工具链（如 clang）时**显式失败而不是跳过**。golden 每个样本 ≤ 1 秒、只提交压缩 `f32`
++ SHA-256 清单，仓库不塞大二进制。
+
+## ADR-0014 里程碑顺序
+
+垂直切片优先：M1 图打通（DSP 直通，用 `power=off` 表示直通，不另开 `--passthrough`）
+→ M2 DSP → M3 命令与 CLI → M4 UI → M5 预设与交付 → M6 收尾。
+理由：DSP 的可行性已被「原实现能在 Linux 编成参考 CLI」证明，是确定性工作；PipeWire
+双流的延迟、时钟、设备切换、重连是**未知**，必须最先撞。
+
+## ADR-0015 交付与安装
+
+`.deb` 为主 + AppImage 为辅；不需要 root 运行（PipeWire 是用户会话）。
+开机自启默认开，托盘一键关闭（写用户级 `~/.config/autostart` 覆盖，不改系统文件）。
+卸载只删自己装的文件，XDG 目录保留并在 README 写明手动清理。
+v1 **不做** `systemd --user` 单元：headless 只是调试/CI 模式，不是产品形态。
+
+## ADR-0016 v1 非目标与已知风险
+
+非目标见 `ROADMAP.md`（Windows/macOS、29 语言、可视化、MCP、双皮肤、daemon、
+Flatpak/玲珑、激进接管、输入链、多 zone、AutoEQ）。
+已知风险接受：蓝牙延迟叠加（提供低延迟模式）、用户绕过、PipeWire < 1.0 拒绝启动、
+独占式应用不承诺。
+
+## ADR-0017 C++ 参考实现 vendored 进仓库
+
+在 `reference/dsp-cpp/` 固定上游 `dsp/` 副本（保留原始 AGPL 头），配 `wincompat.h`
+（typedef + `MessageBoxA/W` → stderr）+ POSIX 版 `File` 实现，CMake 编出 `dfx-ref`
+CLI（吃 `.fac` + WAV，吐处理后 WAV）。产品二进制不含它，只被 `xtask parity` 调用。
+理由：门禁自包含、可复现，不依赖兄弟仓库还在原地。`xtask parity` 额外校验「参考自身
+两次运行 bit-identical」，先把编译器差异钉死。
+被否：Wine 跑原 Windows 二进制（依赖闭源驱动与 GUI，数值参考不可靠）、不编 C++ 只照
+文档重写（等于放弃对拍）。

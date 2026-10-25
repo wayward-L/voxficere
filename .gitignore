@@ -1,0 +1,6 @@
+/target
+/.cargo-home/
+/.idea/
+*.wav
+*.f32
+!tests/golden/**/*.f32

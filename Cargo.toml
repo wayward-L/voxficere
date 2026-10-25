@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "AGPL-3.0-or-later"
+authors = ["voxficere contributors"]
+
+# 与 soundcraft / photocraft 保持一致的门禁：
+# 库代码里不允许 panic 族、不允许 unsafe。唯一例外是真要碰 PipeWire 裸 FFI 时
+# 单开的 voxficere-pw-ffi（见 docs/decisions.md ADR-0007）。
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unimplemented = "deny"
+todo = "deny"
+unreachable = "deny"
+
+[workspace.dependencies]
+voxficere-model = { path = "crates/model", version = "0.1.0" }
+voxficere-format = { path = "crates/format", version = "0.1.0" }
+voxficere-dsp = { path = "crates/dsp", version = "0.1.0" }
+voxficere-audio-io = { path = "crates/audio-io", version = "0.1.0" }
+voxficere-engine = { path = "crates/engine", version = "0.1.0" }
+voxficere-automation = { path = "crates/automation", version = "0.1.0" }
+voxficere-ui-egui = { path = "crates/ui-egui", version = "0.1.0" }
+
+anyhow = "1.0.104"
+clap = { version = "4.6.7", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+thiserror = "1.0.69"
+toml = "1.1.6"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,77 @@
+# ROADMAP
+
+## 里程碑
+
+### M0 — 骨架（已完成）
+
+工作区、分层门禁、决策记录、许可证与资产登记。
+
+验收：`cargo xtask ci` 全绿。
+
+### M1 — 图打通（当前；最大不确定性，最先撞）
+
+进程内虚拟 sink 节点（`media.class=Audio/Sink` 的捕获流）+ 播放流（`target.object`
+指向选定的真实 sink）在同一个 data-loop 线程里串起来；设备枚举与切换；设备消失时回落
+默认 sink 并通知；PipeWire 断开重连自动重建图。
+
+验收：应用能选到「voxficere」并听到声音；`xtask` 的端到端测试（私有 PipeWire 实例 +
+`pw-cat` 灌 WAV + 抓输出）通过；拔掉输出设备后 3 秒内自动回落且有事件推送。
+
+### M2 — DSP 移植
+
+`reference/` 下把上游 `dsp/` 编成离线参考 CLI（`dfx-ref`），再逐模块移植到
+`crates/dsp`；`cargo xtask parity` 做模块级对拍。
+
+验收：定点模块 bit-exact（或 ≤1 LSB），浮点化模块残差 ≤ −120 dBFS；5 个效果 + EQ
+（5/10/15/20/31 段、每段频率、Q、±12 dB）+ balance + master gain + volume leveling
+全部可用。
+
+### M3 — 命令与 CLI
+
+控制通道（`$XDG_RUNTIME_DIR/voxficere/control.sock`，JSONL 双工，0600）、命令注册表、
+`voxficere-cli`；UI 与 CLI 走完全相同的命令路径。
+
+验收：集成测试覆盖全部命令；状态变更事件可订阅；非法参数返回结构化错误而不 panic。
+
+### M4 — UI
+
+egui 面板（单一主界面）、托盘（ksni）、全局热键（X11 `x11rb` / Wayland portal）、
+状态订阅。
+
+验收：UI 里做的每一件事都能用 CLI 复现；X11 与 Wayland 会话下都能起托盘和热键；
+`egui_kittest` 布局快照通过。
+
+### M5 — 预设与交付
+
+`.vxf` 原生预设、`.fac` 导入/导出、内置 12 个 Bonus 预设、设置持久化（配置/状态分
+XDG 目录）、中英文案、`.deb` 打包、开机自启（用户级覆盖）。
+
+验收：预设往返不丢字段；损坏配置不崩且回落默认；`.deb` 安装/卸载干净。
+
+### M6 — 收尾
+
+MCP server（薄壳）、频谱可视化、29 语言、Flatpak/玲珑评估。
+
+## 非目标（v1 不做）
+
+| 不做 | 理由 |
+| --- | --- |
+| Windows / macOS | 只做 Linux |
+| 29 语言（v1 只中英） | 文案可复用，翻译校对是体力活 |
+| 可视化频谱窗 | 频谱数据照常输出，画图留 M6 |
+| MCP server | 命令通道先行，MCP 是薄壳 |
+| Lite/Full 双皮肤 | 单一主题 |
+| daemon / systemd 单元 | 单进程，生命周期可预测 |
+| Flatpak / 玲珑 | 沙箱与原生 PipeWire 客户端冲突 |
+| 藏掉真实 sink | 不做激进接管 |
+| 麦克风/输入链处理 | 输出链产品 |
+| 多 zone 同时输出 | 一次只驱动一个真实 sink |
+| AutoEQ / 房间校正 / 录音导出 | 非目标 |
+
+## 已知风险（接受，不消灭）
+
+1. **蓝牙/A2DP 延迟叠加**：两跳 link 加上蓝牙本身延迟可能造成音画不同步。缓解：
+   UI 提供「低延迟模式」（quantum 128）。
+2. **用户绕过**：应用直接选真实 sink 就绕过增强；不阻止，UI 提示并统计当前有无流。
+3. **PipeWire 版本**：要求 ≥ 1.0；低版本拒绝启动并给出明确错误。
+4. **独占式应用**（部分 Wine/Proton 走 ALSA 直通）：不受我们控制，不承诺。

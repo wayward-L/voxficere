@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! UI 层（egui）。
+//!
+//! 这一层是薄的：只订阅引擎事件、渲染、把用户操作变成命令。它没有特权，也不能
+//! 直接触碰 DSP（`AGENTS.md` 与 ADR-0012）。
+//!
+//! M0 只有主题令牌；窗口、托盘、热键在 M4 落地。
+
+/// 窗口标题与托盘名（产品显示名，全小写）。
+pub const APP_NAME: &str = "voxficere";
+
+/// 视觉令牌。M4 起由这里统一供色，避免组件里散落魔法值。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tokens {
+    /// 窗口背景。
+    pub background: [f32; 3],
+    /// 主文字。
+    pub foreground: [f32; 3],
+    /// 次要文字。
+    pub muted: [f32; 3],
+    /// 强调色（滑块、开关的激活态）。
+    pub accent: [f32; 3],
+    /// 面板背景。
+    pub surface: [f32; 3],
+}
+
+impl Tokens {
+    /// 默认深色主题。
+    pub const DARK: Self = Self {
+        background: [0.07, 0.08, 0.09],
+        foreground: [0.92, 0.93, 0.94],
+        muted: [0.55, 0.57, 0.60],
+        accent: [0.16, 0.66, 0.82],
+        surface: [0.12, 0.13, 0.15],
+    };
+
+    /// 默认浅色主题。
+    pub const LIGHT: Self = Self {
+        background: [0.96, 0.96, 0.97],
+        foreground: [0.10, 0.11, 0.12],
+        muted: [0.42, 0.44, 0.47],
+        accent: [0.05, 0.52, 0.70],
+        surface: [0.90, 0.91, 0.93],
+    };
+}
+
+impl Default for Tokens {
+    fn default() -> Self {
+        Self::DARK
+    }
+}
+
+/// 主界面分页（v1 只有一页，保留枚举给 M4 的双视图留口子）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    /// 效果与 EQ。
+    #[default]
+    Main,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_are_in_range() {
+        for tokens in [Tokens::DARK, Tokens::LIGHT] {
+            for value in tokens
+                .background
+                .into_iter()
+                .chain(tokens.foreground)
+                .chain(tokens.muted)
+                .chain(tokens.accent)
+                .chain(tokens.surface)
+            {
+                assert!((0.0..=1.0).contains(&value), "{value} 超出 0..=1");
+            }
+        }
+    }
+
+    #[test]
+    fn app_name_is_lowercase() {
+        assert_eq!(APP_NAME, APP_NAME.to_lowercase());
+    }
+}
