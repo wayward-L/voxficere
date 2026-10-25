@@ -1,0 +1,18 @@
+[dbg] dfxpInit A
+[dbg] dfxpInit B
+[dbg] dfxpInit C
+[dbg] dfxpInit D
+[dbg] dfxpInit E
+[dbg] dfxpInit F
+[dbg] dfxpInit G
+[dbg] GraphicEqNew bands=31
+[dbg] sosNew ok, init sections
+[dbg] dfxpInit H
+[dbg] valsRead bands=10 eq_on=1 version=9
+[dbg] GraphicEqNew bands=10
+[dbg] sosNew ok, init sections
+[dbg] gsi 1
+[dbg] gsi 2
+[dbg] gsi 3 button=1
+[dbg] gsi 4 value=50
+[dbg] gsi 5 effects ok

@@ -1,0 +1,19 @@
+-- The C compiler identification is GNU 12.3.0
+-- The CXX compiler identification is GNU 12.3.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- dfx sources: 91
+-- casefix: 132 个别名
+未解析的 include（预期为空或全部为 DSP 目标专用）: Audioclient.h, BeatDsp.h, Functiondiscoverykeys_devpkey.h, Mmdeviceapi.h, SDKDDKVer.h, android/log.h, axp.h, c_ReadVals.h, c_afilt.h, cmath, comdef.h, dma32.h, duio_a.h, duio_b.h, duio_d.h, dutil.h, dutilaio.h, endpointvolume.h, errno.h, fcntl.h, float.h, hardware.h, int.h, kerd_b.h, kerd_ba.h, malloc.h, map, math.h, memory.h, mmreg.h, ptMemTrace.h, stdio.h, stdlib.h, string, string.h, sys/stat.h, sys/types.h, tchar.h, time.h, vector
+
+-- Configuring done (0.4s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/Superior/JetBrains/RustroverProjects/voxficere/reference/build/cmake

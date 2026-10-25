@@ -1,0 +1,8 @@
+[  1%] Building CXX object CMakeFiles/dfx_static.dir/dsp-cpp/DfxDspPreset.cpp.o
+[  1%] Building CXX object CMakeFiles/dfx_static.dir/dsp-cpp/ptutil/dfxp/dfxpInit.cpp.o
+[  2%] Building CXX object CMakeFiles/dfx_static.dir/dsp-cpp/ptutil/DspUtil/GraphicEq/GraphicEqInit.cpp.o
+[  3%] Building CXX object CMakeFiles/dfx_static.dir/dsp-cpp/ptutil/VALS/Valsfile.cpp.o
+[  4%] Linking CXX static library libdfx_static.a
+[ 98%] Built target dfx_static
+[ 99%] Linking CXX executable dfx-ref
+[100%] Built target dfx-ref

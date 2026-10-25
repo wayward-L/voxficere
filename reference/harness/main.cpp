@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// dfx-ref：把上游 DfxDsp（AGPLv3）编成离线参考实现。
+//
+// 用途只有一个：吃 .fac 预设 + 16-bit PCM WAV，吐出处理后的 WAV，作为
+// Rust 端口（crates/dsp）的 golden 对拍基准。它不参与产品运行。
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "DfxDsp.h"
+
+namespace {
+
+struct Wav {
+    uint32_t sample_rate = 0;
+    uint16_t channels = 0;
+    uint16_t bits_per_sample = 0;
+    std::vector<int16_t> samples;
+};
+
+uint32_t read_u32(const unsigned char *p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+uint16_t read_u16(const unsigned char *p) {
+    return static_cast<uint16_t>(p[0] | (p[1] << 8));
+}
+
+bool load_wav(const char *path, Wav *out, std::string *error) {
+    FILE *file = std::fopen(path, "rb");
+    if (file == nullptr) {
+        *error = std::string("打不开输入文件: ") + path;
+        return false;
+    }
+    std::fseek(file, 0, SEEK_END);
+    long size = std::ftell(file);
+    std::fseek(file, 0, SEEK_SET);
+    if (size <= 12) {
+        std::fclose(file);
+        *error = "输入文件太短，不是合法 WAV";
+        return false;
+    }
+    std::vector<unsigned char> bytes(static_cast<size_t>(size));
+    size_t got = std::fread(bytes.data(), 1, bytes.size(), file);
+    std::fclose(file);
+    if (got != bytes.size()) {
+        *error = "读取输入文件不完整";
+        return false;
+    }
+    if (std::memcmp(bytes.data(), "RIFF", 4) != 0 || std::memcmp(bytes.data() + 8, "WAVE", 4) != 0) {
+        *error = "不是 RIFF/WAVE 文件";
+        return false;
+    }
+    size_t pos = 12;
+    bool have_fmt = false;
+    bool have_data = false;
+    while (pos + 8 <= bytes.size()) {
+        const char *chunk_id = reinterpret_cast<const char *>(bytes.data() + pos);
+        uint32_t chunk_size = read_u32(bytes.data() + pos + 4);
+        size_t body = pos + 8;
+        if (body + chunk_size > bytes.size()) {
+            chunk_size = static_cast<uint32_t>(bytes.size() - body);
+        }
+        if (std::memcmp(chunk_id, "fmt ", 4) == 0 && chunk_size >= 16) {
+            uint16_t format = read_u16(bytes.data() + body);
+            out->channels = read_u16(bytes.data() + body + 2);
+            out->sample_rate = read_u32(bytes.data() + body + 4);
+            out->bits_per_sample = read_u16(bytes.data() + body + 14);
+            if (format != 1) {
+                *error = "只支持整数 PCM（format=1）";
+                return false;
+            }
+            have_fmt = true;
+        } else if (std::memcmp(chunk_id, "data", 4) == 0) {
+            have_data = true;
+            if (out->bits_per_sample != 16) {
+                *error = "只支持 16-bit PCM";
+                return false;
+            }
+            size_t frames = chunk_size / (out->channels * 2u);
+            out->samples.resize(frames * out->channels);
+            std::memcpy(out->samples.data(), bytes.data() + body, out->samples.size() * 2);
+        }
+        pos = body + chunk_size + (chunk_size % 2u);
+    }
+    if (!have_fmt || !have_data) {
+        *error = "WAV 缺少 fmt 或 data 块";
+        return false;
+    }
+    return true;
+}
+
+bool save_wav(const char *path, const Wav &wav, std::string *error) {
+    FILE *file = std::fopen(path, "wb");
+    if (file == nullptr) {
+        *error = std::string("打不开输出文件: ") + path;
+        return false;
+    }
+    uint32_t data_bytes = static_cast<uint32_t>(wav.samples.size() * 2);
+    unsigned char header[44] = {};
+    std::memcpy(header, "RIFF", 4);
+    uint32_t riff_size = 36 + data_bytes;
+    std::memcpy(header + 4, &riff_size, 4);
+    std::memcpy(header + 8, "WAVEfmt ", 8);
+    uint32_t fmt_size = 16;
+    std::memcpy(header + 16, &fmt_size, 4);
+    uint16_t format = 1;
+    std::memcpy(header + 20, &format, 2);
+    std::memcpy(header + 22, &wav.channels, 2);
+    std::memcpy(header + 24, &wav.sample_rate, 4);
+    uint32_t byte_rate = wav.sample_rate * wav.channels * 2u;
+    std::memcpy(header + 28, &byte_rate, 4);
+    uint16_t block_align = static_cast<uint16_t>(wav.channels * 2u);
+    std::memcpy(header + 32, &block_align, 2);
+    uint16_t bits = 16;
+    std::memcpy(header + 34, &bits, 2);
+    std::memcpy(header + 36, "data", 4);
+    std::memcpy(header + 40, &data_bytes, 4);
+    bool ok = std::fwrite(header, 1, sizeof(header), file) == sizeof(header);
+    if (ok && !wav.samples.empty()) {
+        ok = std::fwrite(wav.samples.data(), 2, wav.samples.size(), file) == wav.samples.size();
+    }
+    std::fclose(file);
+    if (!ok) {
+        *error = "写输出文件失败";
+    }
+    return ok;
+}
+
+std::wstring widen(const char *text) {
+    std::wstring out;
+    for (const char *p = text; p != nullptr && *p != '\0'; ++p) {
+        out.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*p)));
+    }
+    return out;
+}
+
+bool starts_with(const char *text, const char *prefix) {
+    return std::strncmp(text, prefix, std::strlen(prefix)) == 0;
+}
+
+bool parse_effect_name(const std::string &name, DfxDsp::Effect *effect) {
+    if (name == "fidelity" || name == "clarity") { *effect = DfxDsp::Fidelity; return true; }
+    if (name == "ambience") { *effect = DfxDsp::Ambience; return true; }
+    if (name == "surround") { *effect = DfxDsp::Surround; return true; }
+    if (name == "dynamic_boost" || name == "boost") { *effect = DfxDsp::DynamicBoost; return true; }
+    if (name == "bass") { *effect = DfxDsp::Bass; return true; }
+    return false;
+}
+
+void usage() {
+    std::fprintf(stderr,
+        "用法: dfx-ref --in <in.wav> --out <out.wav> [选项]\n"
+        "  --preset <path.fac>      加载预设\n"
+        "  --rate <hz>              采样率（默认取 WAV 的值）\n"
+        "  --channels <n>           声道数（默认取 WAV 的值）\n"
+        "  --power on|off           总开关\n"
+        "  --eq on|off              EQ 开关\n"
+        "  --bands <n>              EQ 段数\n"
+        "  --eq-band <i>=<f>:<g>    第 i 段频率 f、增益 g\n"
+        "  --effect <name>=<v>      效果值 0..10\n"
+        "  --master-gain <db>       主增益\n"
+        "  --balance <db>           平衡\n"
+        "  --leveling <db>          音量均衡\n"
+        "  --filter-q <q>           滤波器 Q 倍数\n");
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    const char *in_path = nullptr;
+    const char *out_path = nullptr;
+    const char *preset_path = nullptr;
+    int rate = 0;
+    int channels = 0;
+    int power = 1;
+    int eq_on = 1;
+    int bands = 0;
+    double master_gain = 0.0;
+    double balance = 0.0;
+    double leveling = 0.0;
+    double filter_q = 1.0;
+    std::vector<std::pair<DfxDsp::Effect, double>> effects;
+    std::vector<std::pair<int, std::pair<double, double>>> eq_bands;
+
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i];
+        if (starts_with(arg, "--in")) { in_path = argv[++i]; }
+        else if (starts_with(arg, "--out")) { out_path = argv[++i]; }
+        else if (starts_with(arg, "--preset")) { preset_path = argv[++i]; }
+        else if (starts_with(arg, "--rate")) { rate = std::atoi(argv[++i]); }
+        else if (starts_with(arg, "--channels")) { channels = std::atoi(argv[++i]); }
+        else if (starts_with(arg, "--power")) { power = std::strcmp(argv[++i], "off") == 0 ? 0 : 1; }
+        else if (starts_with(arg, "--eq")) { eq_on = std::strcmp(argv[++i], "off") == 0 ? 0 : 1; }
+        else if (starts_with(arg, "--bands")) { bands = std::atoi(argv[++i]); }
+        else if (starts_with(arg, "--master-gain")) { master_gain = std::atof(argv[++i]); }
+        else if (starts_with(arg, "--balance")) { balance = std::atof(argv[++i]); }
+        else if (starts_with(arg, "--leveling")) { leveling = std::atof(argv[++i]); }
+        else if (starts_with(arg, "--filter-q")) { filter_q = std::atof(argv[++i]); }
+        else if (starts_with(arg, "--effect")) {
+            std::string spec = argv[++i];
+            size_t eq = spec.find('=');
+            if (eq == std::string::npos) { usage(); return 2; }
+            DfxDsp::Effect effect;
+            if (!parse_effect_name(spec.substr(0, eq), &effect)) {
+                std::fprintf(stderr, "未知效果: %s\n", spec.substr(0, eq).c_str());
+                return 2;
+            }
+            effects.emplace_back(effect, std::atof(spec.c_str() + eq + 1));
+        } else if (starts_with(arg, "--eq-band")) {
+            std::string spec = argv[++i];
+            size_t eq = spec.find('=');
+            size_t colon = spec.find(':');
+            if (eq == std::string::npos || colon == std::string::npos || colon < eq) { usage(); return 2; }
+            int index = std::atoi(spec.substr(0, eq).c_str());
+            double freq = std::atof(spec.substr(eq + 1, colon - eq - 1).c_str());
+            double boost = std::atof(spec.substr(colon + 1).c_str());
+            eq_bands.emplace_back(index, std::make_pair(freq, boost));
+        } else {
+            usage();
+            return 2;
+        }
+    }
+    if (in_path == nullptr || out_path == nullptr) {
+        usage();
+        return 2;
+    }
+
+    Wav input;
+    std::string error;
+    if (!load_wav(in_path, &input, &error)) {
+        std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+        return 1;
+    }
+    if (rate == 0) { rate = static_cast<int>(input.sample_rate); }
+    if (channels == 0) { channels = input.channels; }
+    if (rate <= 0 || channels <= 0) {
+        std::fprintf(stderr, "dfx-ref: 采样率/声道数无效\n");
+        return 1;
+    }
+
+    DfxDsp dsp;
+    if (dsp.setSignalFormat(16, channels, rate, 16) != 0) {
+        std::fprintf(stderr, "dfx-ref: setSignalFormat 失败\n");
+        return 1;
+    }
+    if (preset_path != nullptr) {
+        if (dsp.loadPreset(widen(preset_path)) != 0) {
+            std::fprintf(stderr, "dfx-ref: 加载预设失败: %s\n", preset_path);
+            return 1;
+        }
+    }
+    dsp.powerOn(power != 0);
+    dsp.eqOn(eq_on != 0);
+    if (bands > 0) { dsp.setNumBands(bands); }
+    dsp.setMasterGain(static_cast<float>(master_gain));
+    dsp.setBalance(static_cast<float>(balance));
+    dsp.setVolumeLeveling(static_cast<float>(leveling));
+    dsp.setFilterQ(static_cast<float>(filter_q));
+    for (const auto &entry : effects) {
+        dsp.setEffectValue(entry.first, static_cast<float>(entry.second));
+    }
+    for (const auto &entry : eq_bands) {
+        dsp.setEqBandFrequency(entry.first, static_cast<float>(entry.second.first));
+        dsp.setEqBandBoostCut(entry.first, static_cast<float>(entry.second.second));
+    }
+
+    size_t frames = input.samples.size() / static_cast<size_t>(channels);
+    std::vector<short> src(frames * static_cast<size_t>(channels));
+    // 输入若为多声道，只取前 channels 个声道；单声道时复制到每个声道。
+    for (size_t frame = 0; frame < frames; ++frame) {
+        for (int channel = 0; channel < channels; ++channel) {
+            size_t index = frame * static_cast<size_t>(input.channels) + static_cast<size_t>(channel % input.channels);
+            src[frame * static_cast<size_t>(channels) + static_cast<size_t>(channel)] = input.samples[index];
+        }
+    }
+    std::vector<short> dst(src.size(), 0);
+    const int chunk_frames = 256;
+    for (size_t offset = 0; offset < frames; offset += chunk_frames) {
+        int count = static_cast<int>(std::min(static_cast<size_t>(chunk_frames), frames - offset));
+        short *in_ptr = src.data() + offset * static_cast<size_t>(channels);
+        short *out_ptr = dst.data() + offset * static_cast<size_t>(channels);
+        if (dsp.processAudio(in_ptr, out_ptr, count, 0) != 0) {
+            std::fprintf(stderr, "dfx-ref: processAudio 失败（偏移 %zu）\n", offset);
+            return 1;
+        }
+    }
+
+    Wav output;
+    output.sample_rate = static_cast<uint32_t>(rate);
+    output.channels = static_cast<uint16_t>(channels);
+    output.bits_per_sample = 16;
+    output.samples = dst;
+    if (!save_wav(out_path, output, &error)) {
+        std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+        return 1;
+    }
+
+    double peak = 0.0;
+    double sum_squares = 0.0;
+    uint64_t checksum = 0;
+    for (short sample : dst) {
+        double value = static_cast<double>(sample) / 32768.0;
+        double magnitude = std::fabs(value);
+        if (magnitude > peak) { peak = magnitude; }
+        sum_squares += value * value;
+        checksum = checksum * 1315423911u + static_cast<uint16_t>(sample);
+    }
+    double rms = dst.empty() ? 0.0 : std::sqrt(sum_squares / static_cast<double>(dst.size()));
+    std::printf("dfx-ref: frames=%zu channels=%d rate=%d peak=%.6f rms=%.6f checksum=%016llx\n",
+                frames, channels, rate, peak, rms, static_cast<unsigned long long>(checksum));
+    return 0;
+}
