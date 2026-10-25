@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! voxficere 入口：单进程 GUI 应用（M0 只有命令与状态打印）。
+//! voxficere 入口：单进程应用（M1 = 音频图常驻，UI 在 M4）。
 //!
-//! `--headless` 在 M1 起是真正的无 UI 常驻模式；M0 尚未接音频图，因此它和 GUI 模式
-//! 目前行为一致：构造引擎、执行一条命令、退出。
+//! 两种用法：
+//! - `--command <JSON>`：执行一条命令后退出（与 CLI 等价，便于脚本与测试）。
+//! - 默认：建立 PipeWire 图，注册虚拟输出设备 `voxficere`，常驻直到 Ctrl-C；
+//!   `--duration <秒>` 让它自己退出，供 e2e 测试使用。
 
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use clap::{Arg, ArgAction, Command};
-use serde_json::json;
-
-use voxficere_automation::{Request, Response, handle_line};
+use voxficere_audio_io::{AudioGraph, GraphOptions, list_devices, restore_default_sink};
+use voxficere_automation::{Response, handle_line};
 use voxficere_engine::Engine;
+use voxficere_format::{AudioState, clear_audio_state, load_audio_state, save_audio_state};
 use voxficere_ui_egui::APP_NAME;
 
 fn cli() -> Command {
@@ -21,13 +24,32 @@ fn cli() -> Command {
             Arg::new("headless")
                 .long("headless")
                 .action(ArgAction::SetTrue)
-                .help("不启动 UI，仅运行引擎（M1 起接音频图）"),
+                .help("不启动 UI，仅运行音频图与引擎"),
         )
         .arg(
             Arg::new("command")
                 .long("command")
                 .value_name("JSON")
                 .help("执行一条 JSON 命令后退出，例如 {\"id\":\"app.status\",\"params\":{}}"),
+        )
+        .arg(
+            Arg::new("device")
+                .long("device")
+                .value_name("NAME")
+                .help("播放到哪个真实输出设备（默认跟随系统默认设备）"),
+        )
+        .arg(
+            Arg::new("restore-default")
+                .long("restore-default")
+                .action(ArgAction::SetTrue)
+                .help("把被我们改过的系统默认输出还原回去，然后退出"),
+        )
+        .arg(
+            Arg::new("duration")
+                .long("duration")
+                .value_name("SECONDS")
+                .value_parser(clap::value_parser!(u64))
+                .help("运行指定秒数后自行退出（e2e 测试用）"),
         )
 }
 
@@ -44,24 +66,137 @@ fn main() -> ExitCode {
 fn run() -> anyhow::Result<ExitCode> {
     let matches = cli().get_matches();
     let headless = matches.get_flag("headless");
-    let command = matches.get_one::<String>("command").cloned();
     let mut engine = Engine::new();
 
-    let line = match command {
-        Some(raw) => raw,
-        None => serde_json::to_string(&Request::new("app.status", json!({})))?,
+    if let Some(raw) = matches.get_one::<String>("command") {
+        let output = handle_line(&mut engine, raw);
+        print!("{output}");
+
+        let response: Response = serde_json::from_str(output.trim_end())?;
+        return Ok(if response.ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
+
+    if matches.get_flag("restore-default") {
+        return restore_previous_default();
+    }
+
+    let pending_state = load_audio_state();
+    let fallback_previous = pending_state
+        .as_ref()
+        .and_then(|state| state.previous_default.clone());
+    recover_after_crash(pending_state.as_ref());
+
+    let target = matches.get_one::<String>("device").cloned();
+    let options = GraphOptions {
+        target_sink: target,
+        quantum: None,
+        previous_default: fallback_previous,
     };
+    let graph = AudioGraph::new(options)?;
+    engine.set_devices(graph.devices());
 
-    let output = handle_line(&mut engine, &line);
-    print!("{output}");
-
-    let response: Response = serde_json::from_str(output.trim_end())?;
-    if !response.ok {
-        return Ok(ExitCode::FAILURE);
+    // 记下「接管前的系统默认输出」：进程要是被 kill -9，下次启动靠它还原。
+    if let Err(error) = save_audio_state(&AudioState::new(
+        std::process::id(),
+        graph.previous_default(),
+    )) {
+        eprintln!("{APP_NAME}: 写入运行状态失败（崩溃恢复将不可用）：{error}");
     }
+
+    // 没有 `--duration` 就是常驻模式；`Instant` 是单调时钟，不受改系统时间影响。
+    let deadline = matches
+        .get_one::<u64>("duration")
+        .map(|seconds| Instant::now() + Duration::from_secs(*seconds));
+
+    eprintln!(
+        "{APP_NAME}: 虚拟输出设备 `{}` 已就绪（{} Hz / {} 声道），播放到 {}",
+        voxficere_audio_io::VIRTUAL_SINK_NAME,
+        graph.rate(),
+        graph.channels(),
+        graph
+            .target_sink()
+            .unwrap_or_else(|| "系统默认设备".to_owned())
+    );
     if !headless {
-        // M4 才起 egui；M0 明确告知，而不是假装有界面。
-        eprintln!("{APP_NAME}: UI 尚未实现（M4），当前仅引擎模式");
+        eprintln!("{APP_NAME}: UI 尚未实现（M4），当前仅音频图模式");
     }
+
+    report_devices(&mut engine);
+
+    graph.run_until(deadline);
+
+    if let Err(error) = clear_audio_state() {
+        eprintln!("{APP_NAME}: 清理运行状态失败：{error}");
+    }
+
+    eprintln!(
+        "{APP_NAME}: 停止（采集 {} 帧，播放 {} 帧，重建 {} 次{}）",
+        graph.captured_frames(),
+        graph.played_frames(),
+        graph.rebuilds(),
+        graph
+            .last_error()
+            .map(|error| format!("，最近错误：{error}"))
+            .unwrap_or_default()
+    );
     Ok(ExitCode::SUCCESS)
+}
+
+/// 上次异常退出留下的默认输出，先还原再启动。
+fn recover_after_crash(state: Option<&AudioState>) {
+    let Some(state) = state else {
+        return;
+    };
+    if state.owner_is_alive() {
+        return;
+    }
+    let Some(previous) = state.previous_default.clone() else {
+        let _ = clear_audio_state();
+        return;
+    };
+    eprintln!("{APP_NAME}: 检测到上次异常退出，先把系统默认输出还原为 {previous}");
+    match restore_default_sink(&previous) {
+        Ok(()) => {
+            let _ = clear_audio_state();
+        }
+        Err(error) => eprintln!("{APP_NAME}: 还原失败（继续启动）：{error}"),
+    }
+}
+
+/// `--restore-default`：手动还原。
+fn restore_previous_default() -> anyhow::Result<ExitCode> {
+    let Some(state) = load_audio_state() else {
+        eprintln!("{APP_NAME}: 没有找到需要还原的默认输出记录");
+        return Ok(ExitCode::SUCCESS);
+    };
+    let Some(previous) = state.previous_default.clone() else {
+        clear_audio_state()?;
+        eprintln!("{APP_NAME}: 记录里没有可还原的默认输出");
+        return Ok(ExitCode::SUCCESS);
+    };
+    restore_default_sink(&previous)?;
+    clear_audio_state()?;
+    eprintln!("{APP_NAME}: 已把系统默认输出还原为 {previous}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// 扫一遍真实设备并喂给引擎（M3 起由 registry 回调持续更新）。
+fn report_devices(engine: &mut Engine) {
+    match list_devices() {
+        Ok(devices) => {
+            if devices.is_empty() {
+                eprintln!("{APP_NAME}: 未发现真实输出设备，将跟随系统默认");
+            }
+            for device in &devices {
+                let marker = if device.is_default { "*" } else { " " };
+                eprintln!("{marker} {:<40} {}", device.name, device.description);
+            }
+            engine.set_devices(devices);
+        }
+        Err(error) => eprintln!("{APP_NAME}: 设备枚举失败：{error}"),
+    }
 }

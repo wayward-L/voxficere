@@ -10,7 +10,7 @@
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use voxficere_audio_io::StreamStats;
+use voxficere_audio_io::{DeviceInfo, StreamStats};
 use voxficere_model::{
     BALANCE_LIMIT_DB, EQ_BAND_COUNTS, Effect, MASTER_GAIN_LIMIT_DB, MAX_EQ_BANDS, Settings,
 };
@@ -21,6 +21,7 @@ pub struct Engine {
     settings: Settings,
     revision: u64,
     stats: StreamStats,
+    devices: Vec<DeviceInfo>,
 }
 
 impl Default for Engine {
@@ -36,6 +37,7 @@ impl Engine {
             settings: Settings::default(),
             revision: 0,
             stats: StreamStats::default(),
+            devices: Vec::new(),
         }
     }
 
@@ -48,6 +50,7 @@ impl Engine {
             settings,
             revision: 0,
             stats: StreamStats::default(),
+            devices: Vec::new(),
         })
     }
 
@@ -77,6 +80,22 @@ impl Engine {
                 "bypassed": self.stats.is_bypassed(),
             })),
             "app.quit" => Ok(json!({ "quit": true })),
+            "device.list" => Ok(self.devices_json()),
+            "device.select" => {
+                let args: SelectDevice = parse(params)?;
+                if let Some(name) = &args.name
+                    && !self.devices.iter().any(|device| &device.name == name)
+                {
+                    return Err(CommandError::Rejected(format!(
+                        "输出设备 {name} 不在当前设备列表里"
+                    )));
+                }
+                self.update(|settings| {
+                    settings.output_device = args.name.clone();
+                    Some(())
+                })?;
+                Ok(self.devices_json())
+            }
             "dsp.set_power" => {
                 let args: SetPower = parse(params)?;
                 self.update(|settings| {
@@ -157,6 +176,35 @@ impl Engine {
         }
     }
 
+    /// 刷新已知的真实输出设备（启动扫描、设备插拔时由 IO 层推过来）。
+    pub fn set_devices(&mut self, devices: Vec<DeviceInfo>) {
+        self.devices = devices;
+    }
+
+    /// 已知的真实输出设备。
+    pub fn devices(&self) -> &[DeviceInfo] {
+        &self.devices
+    }
+
+    fn devices_json(&self) -> Value {
+        let devices: Vec<Value> = self
+            .devices
+            .iter()
+            .map(|device| {
+                json!({
+                    "name": device.name,
+                    "description": device.description,
+                    "is_default": device.is_default,
+                })
+            })
+            .collect();
+        json!({
+            "devices": devices,
+            "selected": self.settings.output_device,
+            "device_count": devices.len(),
+        })
+    }
+
     fn status_json(&self) -> Value {
         let mut effects = serde_json::Map::new();
         for effect in Effect::ALL {
@@ -170,6 +218,7 @@ impl Engine {
             "revision": self.revision,
             "num_bands": self.settings.eq.bands.len(),
             "effects": Value::Object(effects),
+            "output_device": self.settings.output_device,
         })
     }
 
@@ -233,6 +282,13 @@ struct SetNumBands {
     count: usize,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectDevice {
+    /// `null` 表示跟随系统默认设备。
+    name: Option<String>,
+}
+
 /// 命令错误。全部可序列化，控制通道直接回给客户端。
 #[derive(Debug, Error)]
 pub enum CommandError {
@@ -275,6 +331,7 @@ pub fn limits() -> Value {
         "volume_leveling_db": [0.0, voxficere_model::VOLUME_LEVELING_MAX_DB],
         "eq_gain_db": [-voxficere_model::EQ_GAIN_LIMIT_DB, voxficere_model::EQ_GAIN_LIMIT_DB],
         "num_bands": EQ_BAND_COUNTS,
+        "device_select": "name 为 null 表示跟随系统默认设备",
     })
 }
 
@@ -357,6 +414,54 @@ mod tests {
                 .execute("dsp.set_num_bands", json!({"count": 7}))
                 .is_err()
         );
+    }
+
+    fn sample_devices() -> Vec<DeviceInfo> {
+        vec![
+            DeviceInfo {
+                name: "alsa_output.a".to_owned(),
+                description: "内置音频".to_owned(),
+                is_default: true,
+            },
+            DeviceInfo {
+                name: "bluez_output.b".to_owned(),
+                description: "耳机".to_owned(),
+                is_default: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn device_list_reports_devices_and_selection() {
+        let mut engine = Engine::new();
+        engine.set_devices(sample_devices());
+        let result = engine.execute("device.list", json!({})).unwrap();
+        assert_eq!(result["device_count"], json!(2));
+        assert_eq!(result["devices"][0]["name"], json!("alsa_output.a"));
+        assert_eq!(result["selected"], json!(null));
+    }
+
+    #[test]
+    fn device_select_accepts_known_and_rejects_unknown() {
+        let mut engine = Engine::new();
+        engine.set_devices(sample_devices());
+        let result = engine
+            .execute("device.select", json!({"name": "bluez_output.b"}))
+            .unwrap();
+        assert_eq!(result["selected"], json!("bluez_output.b"));
+        assert_eq!(engine.revision(), 1);
+
+        let error = engine
+            .execute("device.select", json!({"name": "nope"}))
+            .unwrap_err();
+        assert_eq!(error.code(), "rejected");
+
+        // null = 跟随系统默认
+        let result = engine
+            .execute("device.select", json!({"name": null}))
+            .unwrap();
+        assert_eq!(result["selected"], json!(null));
+        assert_eq!(engine.revision(), 2);
     }
 
     #[test]

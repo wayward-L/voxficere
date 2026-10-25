@@ -5,9 +5,19 @@
 //! 装出虚拟输出设备，配一条 `Stream/Output/Audio` 播放流指向用户选定的真实 sink，
 //! 两条流在同一个 data-loop 线程里串联。
 //!
-//! M0 只固定接口形状与命名常量，不引入 `pipewire` 依赖。
+//! 中间隔一个 [`Ring`] 吸收调度抖动。
+
+mod graph;
+mod restore;
+mod ring;
+mod scan;
 
 use thiserror::Error;
+
+pub use graph::{AudioGraph, GRAPH_CHANNELS, GRAPH_RATE, GraphOptions, OUTPUT_STREAM_NAME};
+pub use restore::restore_default_sink;
+pub use ring::Ring;
+pub use scan::{list_devices, parse_sink_name};
 
 /// 虚拟输出设备在 PipeWire 里的节点名（应用看到的设备名也是它）。
 pub const VIRTUAL_SINK_NAME: &str = "voxficere";
@@ -57,6 +67,23 @@ pub trait SinkEnumerator {
 
     /// 系统默认 sink 的名字。
     fn default_sink(&self) -> Result<Option<String>, AudioIoError>;
+}
+
+/// 基于 PipeWire 的设备枚举器。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PipewireSinks;
+
+impl SinkEnumerator for PipewireSinks {
+    fn list(&self) -> Result<Vec<DeviceInfo>, AudioIoError> {
+        scan::list_devices()
+    }
+
+    fn default_sink(&self) -> Result<Option<String>, AudioIoError> {
+        Ok(scan::list_devices()?
+            .into_iter()
+            .find(|device| device.is_default)
+            .map(|device| device.name))
+    }
 }
 
 /// IO 层错误。

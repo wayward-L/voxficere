@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+pipewire.workspace = true
 
 [lints]
 workspace = true

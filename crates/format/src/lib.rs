@@ -86,6 +86,63 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FormatError> {
     })
 }
 
+/// 运行期状态：目前只记「接管前的系统默认输出」，用于崩溃后还原。
+///
+/// 我们会在运行时把 `default.audio.sink` 临时指向 `voxficere`（见 ADR-0018）。
+/// 如果进程被 `kill -9`，指针会留在已经不存在的节点上，系统就静音了 —— 所以
+/// 接管前先落盘这个文件，正常退出时删除；下次启动发现 pid 已死就先还原。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudioState {
+    /// schema 版本。
+    pub schema: u32,
+    /// 写入这份状态的进程号。
+    pub pid: u32,
+    /// 接管前的系统默认输出节点名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_default: Option<String>,
+}
+
+impl AudioState {
+    /// 造一份状态。
+    pub fn new(pid: u32, previous_default: Option<String>) -> Self {
+        Self {
+            schema: SCHEMA,
+            pid,
+            previous_default,
+        }
+    }
+
+    /// 记录这个状态的进程还活着吗？
+    pub fn owner_is_alive(&self) -> bool {
+        Path::new(&format!("/proc/{}", self.pid)).exists()
+    }
+}
+
+/// 读运行期状态；文件不存在或损坏都当没有。
+pub fn load_audio_state() -> Option<AudioState> {
+    let path = paths::state_file().ok()?;
+    let text = fs::read_to_string(path).ok()?;
+    let state: AudioState = toml::from_str(&text).ok()?;
+    (state.schema == SCHEMA).then_some(state)
+}
+
+/// 原子写入运行期状态。
+pub fn save_audio_state(state: &AudioState) -> Result<(), FormatError> {
+    let text = toml::to_string_pretty(state).map_err(FormatError::Serialize)?;
+    atomic_write(&paths::state_file()?, text.as_bytes())
+}
+
+/// 删除运行期状态（正常退出时调用）。
+pub fn clear_audio_state() -> Result<(), FormatError> {
+    let path = paths::state_file()?;
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(FormatError::Io { path, source }),
+    }
+}
+
 fn tmp_path(path: &Path) -> PathBuf {
     let mut name = path
         .file_name()
