@@ -19,6 +19,7 @@
 extern "C" {
 #include "c_dsps.h"
 #include "c_max.h"
+#include "c_aural.h"
 #include "comSftwr.h"
 }
 
@@ -29,6 +30,11 @@ namespace {
 int run_stage(const char *stage,
               const char *in_path,
               const char *out_path,
+              double aural_drive,
+              double aural_odd,
+              double aural_even,
+              double aural_wet,
+              double aural_dry,
               int bands,
               const std::vector<std::pair<int, std::pair<double, double>>> &eq_bands,
               double filter_q);
@@ -235,6 +241,11 @@ void usage() {
 int run_stage(const char *stage,
               const char *in_path,
               const char *out_path,
+              double aural_drive,
+              double aural_odd,
+              double aural_even,
+              double aural_wet,
+              double aural_dry,
               int bands,
               const std::vector<std::pair<int, std::pair<double, double>>> &eq_bands,
               double filter_q,
@@ -250,8 +261,9 @@ int run_stage(const char *stage,
         usage();
         return 2;
     }
-    if (std::strcmp(stage, "eq") != 0 && std::strcmp(stage, "maximizer") != 0) {
-        std::fprintf(stderr, "未知模块: %s（目前有 eq、maximizer）\n", stage);
+    if (std::strcmp(stage, "eq") != 0 && std::strcmp(stage, "maximizer") != 0 &&
+        std::strcmp(stage, "aural") != 0) {
+        std::fprintf(stderr, "未知模块: %s（目前有 eq、maximizer、aural）\n", stage);
         return 2;
     }
 
@@ -260,6 +272,58 @@ int run_stage(const char *stage,
     if (!load_wav(in_path, &wav, &error)) {
         std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
         return 1;
+    }
+
+    if (std::strcmp(stage, "aural") == 0) {
+        std::vector<unsigned char> params(sizeof(struct dspAuralStructType) + 64, 0);
+        struct dspAuralStructType *s = reinterpret_cast<struct dspAuralStructType *>(params.data());
+        if (dspsAuralInit(reinterpret_cast<float *>(s), nullptr, 0, nullptr,
+                          DSPS_INIT_PARAMS | DSPS_INIT_MEMORY,
+                          static_cast<float>(wav.sample_rate)) != OKAY) {
+            std::fprintf(stderr, "dfx-ref: dspsAuralInit 失败\n");
+            return 1;
+        }
+        s->stereo_in_flag = 1;
+        s->wet_gain = static_cast<float>(aural_wet);
+        s->dry_gain = static_cast<float>(aural_dry);
+        if (aural_drive >= 0.0) { s->aural_drive = static_cast<float>(aural_drive); }
+        if (aural_odd >= 0.0) { s->aural_odd = static_cast<float>(aural_odd); }
+        if (aural_even >= 0.0) { s->aural_even = static_cast<float>(aural_even); }
+
+        const size_t frames = wav.samples.size() / wav.channels;
+        std::vector<float> data(frames * wav.channels);
+        for (size_t i = 0; i < data.size(); ++i) {
+            data[i] = static_cast<float>(wav.samples[i]) * (1.0f / 32768.0f);
+        }
+        const int window = 256;
+        for (size_t offset = 0; offset < frames; offset += window) {
+            const int count = static_cast<int>(std::min<size_t>(window, frames - offset));
+            dspsAuralProcess32(reinterpret_cast<int32_t *>(data.data() + offset * wav.channels), count,
+                               reinterpret_cast<float *>(s), nullptr, nullptr, nullptr,
+                               COM_32_BIT_FLOAT_SAMPLES);
+        }
+        if (out_float) {
+            if (!save_wav_float(out_path, data, wav.sample_rate, wav.channels, &error)) {
+                std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+                return 1;
+            }
+            std::printf("dfx-ref: stage=aural frames=%zu level gain=%.9f a1=%.9f a0=%.9f\n",
+                        frames, s->gain, s->a1, s->a0);
+            return 0;
+        }
+        for (size_t i = 0; i < data.size(); ++i) {
+            float value = data[i];
+            if (!(value == value)) { value = 0.0f; }
+            if (value > 1.0f) { value = 1.0f; }
+            if (value < -1.0f) { value = -1.0f; }
+            wav.samples[i] = static_cast<int16_t>(std::lround(value * 32767.0f));
+        }
+        if (!save_wav(out_path, wav, &error)) {
+            std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+            return 1;
+        }
+        std::printf("dfx-ref: stage=aural frames=%zu\n", frames);
+        return 0;
     }
 
     if (std::strcmp(stage, "maximizer") == 0) {
@@ -407,6 +471,11 @@ int main(int argc, char **argv) {
     double maxi_dry = 0.0;
     double filter_q = 1.0;
     double normalization = 0.0;
+    double aural_drive = -1.0;
+    double aural_odd = -1.0;
+    double aural_even = -1.0;
+    double aural_wet = 1.0;
+    double aural_dry = 0.0;
     std::vector<std::pair<DfxDsp::Effect, double>> effects;
     std::vector<std::pair<int, std::pair<double, double>>> eq_bands;
 
@@ -432,6 +501,11 @@ int main(int argc, char **argv) {
         else if (std::strcmp(arg, "--target-level") == 0) { target_level = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--maxi-wet") == 0) { maxi_wet = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--maxi-dry") == 0) { maxi_dry = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--aural-drive") == 0) { aural_drive = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--aural-odd") == 0) { aural_odd = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--aural-even") == 0) { aural_even = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--aural-wet") == 0) { aural_wet = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--aural-dry") == 0) { aural_dry = std::atof(argv[++i]); }
         else if (starts_with(arg, "--effect")) {
             std::string spec = argv[++i];
             size_t eq = spec.find('=');
@@ -466,8 +540,9 @@ int main(int argc, char **argv) {
     }
 
     if (stage != nullptr) {
-        return run_stage(stage, in_path, out_path, bands, eq_bands, filter_q, master_gain, balance,
-                         normalization, leveling, target_level, maxi_wet, maxi_dry, out_float);
+        return run_stage(stage, in_path, out_path, aural_drive, aural_odd, aural_even, aural_wet,
+                         aural_dry, bands, eq_bands, filter_q, master_gain, balance, normalization,
+                         leveling, target_level, maxi_wet, maxi_dry, out_float);
     }
 
     if (save_path != nullptr) {

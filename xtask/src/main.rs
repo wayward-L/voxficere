@@ -13,6 +13,7 @@ use serde_json::Value;
 
 mod e2e;
 mod parity;
+mod stage_aural;
 mod stage_eq;
 mod stage_maximizer;
 
@@ -34,6 +35,7 @@ enum Xtask {
     /// 私有 PipeWire 实例里的端到端测试。
     E2e,
     /// EQ 模块级对拍：Rust `GraphicEq` 对 `dfx-ref --stage eq`。
+    StageAural,
     StageEq,
     StageMaximizer,
 }
@@ -60,6 +62,9 @@ fn cli() -> ClapCommand {
                 ),
         )
         .subcommand(ClapCommand::new("e2e").about("私有 PipeWire 实例里的端到端音频测试"))
+        .subcommand(
+            ClapCommand::new("stage-aural").about("Aural 模块级对拍：Rust Aural 对 dfx-ref"),
+        )
         .subcommand(ClapCommand::new("stage-eq").about("EQ 模块级对拍：Rust GraphicEq 对 dfx-ref"))
         .subcommand(
             ClapCommand::new("stage-maximizer")
@@ -76,6 +81,7 @@ fn subcommand_of(name: &str) -> Option<Xtask> {
         "version" => Some(Xtask::Version),
         "parity" => Some(Xtask::Parity),
         "e2e" => Some(Xtask::E2e),
+        "stage-aural" => Some(Xtask::StageAural),
         "stage-eq" => Some(Xtask::StageEq),
         "stage-maximizer" => Some(Xtask::StageMaximizer),
         _ => None,
@@ -143,6 +149,7 @@ fn main() -> ExitCode {
             parity::run(&workspace_root(), update)
         }
         Xtask::E2e => e2e::run(&workspace_root()),
+        Xtask::StageAural => stage_aural::run(&workspace_root()),
         Xtask::StageEq => stage_eq::run(&workspace_root()),
         Xtask::StageMaximizer => stage_maximizer::run(&workspace_root()),
     };
@@ -373,6 +380,7 @@ fn ci() -> anyhow::Result<()> {
         println!("parity: 按 VOXFICERE_SKIP_PARITY 跳过（参考实现需要 cmake + g++）");
     } else {
         parity::run(&root, false)?;
+        stage_aural::run(&root)?;
         stage_eq::run(&root)?;
         stage_maximizer::run(&root)?;
     }

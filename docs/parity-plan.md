@@ -159,6 +159,32 @@ EQ 的处理链不只有双二阶段，`sosProcessBuffer` 尾部还有一级增�
 `cargo xtask stage-maximizer` 覆盖 4 种设置（默认/target 0.5/target 0.2/wet-dry 0.5）
 × 6 种输入（440 Hz、80 Hz、积分响正弦、极弱正弦、多音、噪声）= **24 组**，全部 bit-identical。
 
+### Aural（ambience）
+
+上游 `Auralp32.c` 是最小的一块效果：二阶高通取出高频分量 → 乘 `aural_drive` →
+`sin()` 出奇次谐波、半波整流出偶次谐波 → 叠加回原信号 → `out*wet + dry*in`。
+
+移植要点：
+
+- **系数是 44.1 kHz 标定的固定值**（`gain=0.788950`、`a1=1.53285`、`a0=-0.622949`，
+  默认 `drive=1.76993`、`odd=1.5`、`even=0.0`）。上游 init 不随采样率重算，DfxDsp 靠
+  内部重采样到 44.1 kHz 来规避，所以这里也照抄固定值，不做频率重算。
+- **`sin` 是 double**：`(realtype)sin(filtH)` 先按 double 算再截回 float；写成
+  `f32::sin` 会留 1 ULP 级差异。
+- 输入侧有 `+1e-30` 偏置（上游为了避免零输入时 CPU 负载变化），照抄。
+- 单声道时上游把 `in2` 置 0 再走 wet/dry，右输出因此是 `dry*0`，不是 `wet*左`。
+
+`cargo xtask stage-aural` 覆盖 6 种设置（默认/drive 0.5/drive 4.0/只开偶次/混合
+wet-dry/纯 dry）× 4 种输入 = **24 组**，全部 bit-identical。
+
+### 链路真相：`ply0` 就是 Play32
+
+DFX 只注册**一个** DSP 函数（`DFXP_DSP_FUNCTION_NAME = "ply0"`，见
+`ptutil/dfxp/u_dfxp.h:72`），也就是 `ptechDsp/Play/Play32/Play32.c`。它内部按参数决定
+是否依次调用 `dspsAuralProcess32` / `dspsLexReverbProcess32` / `dspsDly8Process32` /
+`dspsMaximizerProcess32`。所以 Aural/Wide/Lex/Dly8 这些「独立模块」正是这条链的组成
+部件，模块级对拍既是移植验证，也是后续拼 `Play` 链的积木。
+
 参考实现的调试开关（环境变量，默认关）：
 
 - `VOXFICERE_EQ_TRACE=1`：`sosProcessBuffer` 打印每段 `on/b0/b1/a2`。

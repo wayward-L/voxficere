@@ -8,10 +8,12 @@
 //! 硬约束（`AGENTS.md`）：本 crate 不依赖任何 IO；`Stage::process` 里零分配、零锁、
 //! 零日志；内部统一 f32 流水（上游 int16 定点只作为对拍参考）。
 
+pub mod aural;
 pub mod eq;
 pub mod leveling;
 pub mod maximizer;
 
+pub use aural::Aural;
 pub use eq::GraphicEq;
 pub use leveling::VolumeLeveling;
 pub use maximizer::Maximizer;
