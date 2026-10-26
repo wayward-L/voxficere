@@ -9,6 +9,7 @@
 //! 零日志；内部统一 f32 流水（上游 int16 定点只作为对拍参考）。
 
 pub mod aural;
+pub mod dly8;
 pub mod eq;
 pub mod leveling;
 pub mod lex;
@@ -16,6 +17,7 @@ pub mod maximizer;
 pub mod wide;
 
 pub use aural::Aural;
+pub use dly8::{Dly8, LINE_LEN, MAX_DELAY, NUM_ELEMENTS};
 pub use eq::GraphicEq;
 pub use leveling::VolumeLeveling;
 pub use lex::Lex;

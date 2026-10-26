@@ -243,3 +243,31 @@ DFX 只注册**一个** DSP 函数（`DFXP_DSP_FUNCTION_NAME = "ply0"`，见
 
 `cargo xtask stage-lex` 覆盖 5 种设置（默认/纯干声/小房间 0.5 衰减 0.7/大房间 1.5
 衰减 0.8/明亮带宽 0.9 阻尼 0.1 前延迟 64）× 4 种输入 = **20 组**，全部 bit-identical。
+
+### Dly8（延迟/梳状/乒乓积木）
+
+`ptechDsp/Dly32/Dly832/dly8p32.c`（585 行）是 8 条延迟线：每条 `DSPS_SOFT_MEM_DELAY_LENGTH
+/ 8 = 32768` 个样本，共用一块连续内存，写指针在每条线内循环。每个抽头读自己那条线里
+`delay[j]` 个样本之前的值，把 `in + feedback[j] * 读到的值` 写回当前槽位；**先读后写**
+不能颠倒。偶数抽头取左声道、奇数取右声道，输出是 `Σ (tap * gain[j]) * pan_l/r[j]`。
+
+移植要点：
+
+- **抽头延迟在参数区里是 `int32` 字，不是 float**。参考侧 harness 一开始用 `float*`
+  写 `params[20 + j] = 2400.0f`，位模式变成 1159073792，`ptr0 - 那个值` 直接落到映射区
+  之外 → 段错误。必须用 `int32_t *params_int` 写。
+- **上游把指针短的比较写成了 `(int32_t)` 强转**（`#ifndef DSP_TARGET` 的 PC 分支）：
+  `if ((int32_t)rp_MACRO < (int32_t)delay0_start) rp += line_len;`。32 位 DSP 上没事，
+  64 位 Linux 上截断到低 32 位后回绕判断会失效，`ptr0` 靠前、延迟较大时读指针落在数组
+  之前 → 段错误。`reference/compat` 里用脚本把这批强转全部改成 `(intptr_t)`（涉及
+  `ptutil/include/kerdelay.h`、`ptechDsp/Dly8/Dly8p.c`、`ptechDsp/Dly32/Dly832/dly8p32.c`、
+  `ptechDsp/Lex/Lex32/{Lex32.c,Lex32loc.c}`、`ptechDsp/Lex/Lex16/Lex16.c`），改完 Lex 的
+  对拍仍然 bit-identical。
+- 指针回绕在样本循环开头做一次（`if (ptr0 >= delay1_start) ptr0 = delay0_start;`），
+  每条线的读指针回绕后还要检查是否越过下一条线的起点，越界就夹到本线起点。
+- 延迟以**样本数**计，模块本身不随采样率重算；调用方（DFX 的 `dfxpComm`）负责把毫秒
+  换算成样本。未定义 `DSPSOFT_32_BIT` 时 `dspsDly8Process` 走的是 16 位定点版本，我们
+  不编它。
+
+`cargo xtask stage-dly8` 覆盖 6 种设置（纯干声/单抽头 50 ms/带 0.5 反馈/乒乓左右分声像/
+三抽头混合/干湿 0.6:0.4）× 4 种输入 = **24 组**，全部 bit-identical。

@@ -21,6 +21,7 @@ extern "C" {
 #include "c_max.h"
 #include "c_aural.h"
 #include "c_lex.h"
+#include "c_dly1.h"
 #include "c_wid.h"
 #include "comSftwr.h"
 }
@@ -28,6 +29,48 @@ extern "C" {
 namespace {
 
 /* Lex 混响的可调参数。负值表示保留上游默认值。 */
+struct DlyOptions {
+    double delays[8];
+    double feedback[8];
+    double gain[8];
+    double pan_l[8];
+    double pan_r[8];
+    double wet;
+    double dry;
+    int stereo;
+
+    DlyOptions() : wet(1.0), dry(0.0), stereo(1) {
+        for (int i = 0; i < 8; ++i) {
+            delays[i] = -1.0;
+            feedback[i] = -1.0;
+            gain[i] = -1.0;
+            pan_l[i] = -1.0;
+            pan_r[i] = -1.0;
+        }
+    }
+};
+
+static void parse_index_values(const char *text, double *out, size_t count) {
+    std::string input(text);
+    size_t start = 0;
+    while (start < input.size()) {
+        size_t comma = input.find(',', start);
+        if (comma == std::string::npos) {
+            comma = input.size();
+        }
+        std::string piece = input.substr(start, comma - start);
+        size_t eq = piece.find('=');
+        if (eq != std::string::npos) {
+            const long index = std::strtol(piece.substr(0, eq).c_str(), nullptr, 10);
+            const double value = std::atof(piece.substr(eq + 1).c_str());
+            if (index >= 0 && static_cast<size_t>(index) < count) {
+                out[index] = value;
+            }
+        }
+        start = comma + 1;
+    }
+}
+
 struct LexOptions {
     double roomsize = -1.0;
     double decay = -1.0;
@@ -58,7 +101,8 @@ int run_stage(const char *stage,
               int bands,
               const std::vector<std::pair<int, std::pair<double, double>>> &eq_bands,
               double filter_q,
-              const LexOptions &lexo);
+              const LexOptions &lexo,
+              const DlyOptions &dlyo);
 
 struct Wav {
     uint32_t sample_rate = 0;
@@ -254,7 +298,13 @@ void usage() {
         "  --normalization <db>     归一化目标（dB）\n"
         "  --save <path.fac>        把当前设置存成预设（不需要 --in/--out）\n"
         "  --preset-name <name>     配合 --save 的预设名\n"
-        "  --stage <name>           只跑单个模块（eq/maximizer/aural/wide/lex）\n"
+        "  --stage <name>           只跑单个模块（eq/maximizer/aural/wide/lex/dly8）\n"
+        "  --dly-delay i=v,...       Dly8 抽头延迟（样本数），可多次传\n"
+        "  --dly-feedback i=v,...    Dly8 反馈系数\n"
+        "  --dly-gain i=v,...        Dly8 抽头增益\n"
+        "  --dly-pan-l / --dly-pan-r i=v,...  Dly8 左右声像增益\n"
+        "  --dly-wet / --dly-dry v   Dly8 干湿比\n"
+        "  --dly-mono                按单声道跑\n"
         "  --float                  模块输出写成 32 位浮点 WAV（对拍用，避免 16 位量化）\n");
 }
 
@@ -280,6 +330,7 @@ int run_stage(const char *stage,
               double maxi_wet,
               double maxi_dry,
               const LexOptions &lexo,
+              const DlyOptions &dlyo,
               bool out_float) {
     if (in_path == nullptr || out_path == nullptr) {
         usage();
@@ -287,8 +338,8 @@ int run_stage(const char *stage,
     }
     if (std::strcmp(stage, "eq") != 0 && std::strcmp(stage, "maximizer") != 0 &&
         std::strcmp(stage, "aural") != 0 && std::strcmp(stage, "wide") != 0 &&
-        std::strcmp(stage, "lex") != 0) {
-        std::fprintf(stderr, "未知模块: %s（目前有 eq、maximizer、aural、wide）\n", stage);
+        std::strcmp(stage, "lex") != 0 && std::strcmp(stage, "dly8") != 0) {
+        std::fprintf(stderr, "未知模块: %s（目前有 eq、maximizer、aural、wide、lex、dly8）\n", stage);
         return 2;
     }
 
@@ -398,6 +449,79 @@ int run_stage(const char *stage,
             return 1;
         }
         std::printf("dfx-ref: stage=wide frames=%zu\n", frames);
+        return 0;
+    }
+
+    if (std::strcmp(stage, "dly8") == 0) {
+        // 参数区按 c_dly1.h 的 float 字偏移布局（没有结构体定义，直接用字下标）。
+        std::vector<float> params(256, 0.0f);
+        std::vector<float> memory(DSPS_SOFT_MEM_DELAY_LENGTH, 0.0f);
+        std::vector<unsigned char> state(256, 0);
+        const float rate = static_cast<float>(wav.sample_rate);
+        if (dspsDly8Init(params.data(), memory.data(), DSPS_SOFT_MEM_DELAY_LENGTH,
+                         reinterpret_cast<float *>(state.data()),
+                         DSPS_INIT_PARAMS | DSPS_INIT_MEMORY, rate) != OKAY) {
+            std::fprintf(stderr, "dfx-ref: dspsDly8Init 失败\n");
+            return 1;
+        }
+        int32_t *params_int = reinterpret_cast<int32_t *>(params.data());
+        for (int element = 0; element < 8; ++element) {
+            if (dlyo.delays[element] >= 0.0) {
+                params_int[20 + element] = static_cast<int32_t>(dlyo.delays[element]);
+            }
+            if (dlyo.feedback[element] >= 0.0) {
+                params[36 + element] = static_cast<float>(dlyo.feedback[element]);
+            }
+            if (dlyo.pan_l[element] >= 0.0) {
+                params[52 + element] = static_cast<float>(dlyo.pan_l[element]);
+            }
+            if (dlyo.pan_r[element] >= 0.0) {
+                params[68 + element] = static_cast<float>(dlyo.pan_r[element]);
+            }
+            if (dlyo.gain[element] >= 0.0) {
+                params[84 + element] = static_cast<float>(dlyo.gain[element]);
+            }
+        }
+        params[4] = static_cast<float>(dlyo.stereo);
+        params[10] = static_cast<float>(dlyo.dry);
+        params[11] = static_cast<float>(dlyo.wet);
+
+        const size_t frames = wav.samples.size() / wav.channels;
+        std::vector<float> data(frames * wav.channels);
+        for (size_t i = 0; i < data.size(); ++i) {
+            data[i] = static_cast<float>(wav.samples[i]) * (1.0f / 32768.0f);
+        }
+        const int window = 256;
+        for (size_t offset = 0; offset < frames; offset += window) {
+            const int count = static_cast<int>(std::min<size_t>(window, frames - offset));
+            dspsDly8Process32(reinterpret_cast<int32_t *>(data.data() + offset * wav.channels), count,
+                              params.data(), memory.data(), reinterpret_cast<float *>(state.data()),
+                              nullptr, COM_32_BIT_FLOAT_SAMPLES);
+        }
+        if (out_float) {
+            for (size_t i = 0; i < data.size(); ++i) {
+                if (!(data[i] == data[i])) { data[i] = 0.0f; }
+            }
+            if (!save_wav_float(out_path, data, wav.sample_rate, wav.channels, &error)) {
+                std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+                return 1;
+            }
+            std::printf("dfx-ref: stage=dly8 frames=%zu line_len=%d\n",
+                        frames, (int)(DSPS_SOFT_MEM_DELAY_LENGTH / 8));
+            return 0;
+        }
+        for (size_t i = 0; i < data.size(); ++i) {
+            float value = data[i];
+            if (!(value == value)) { value = 0.0f; }
+            if (value > 1.0f) { value = 1.0f; }
+            if (value < -1.0f) { value = -1.0f; }
+            wav.samples[i] = static_cast<int16_t>(std::lround(value * 32767.0f));
+        }
+        if (!save_wav(out_path, wav, &error)) {
+            std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+            return 1;
+        }
+        std::printf("dfx-ref: stage=dly8 frames=%zu\n", frames);
         return 0;
     }
 
@@ -606,6 +730,7 @@ int main(int argc, char **argv) {
     const char *save_path = nullptr;
     const char *stage = nullptr;
     LexOptions lexo;
+    DlyOptions dlyo;
     bool out_float = false;
     const char *preset_name = "parity";
     int rate = 0;
@@ -662,6 +787,14 @@ int main(int argc, char **argv) {
         else if (std::strcmp(arg, "--lex-wet") == 0) { lexo.wet = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--lex-dry") == 0) { lexo.dry = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--lex-mono") == 0) { lexo.stereo = 0; }
+        else if (std::strcmp(arg, "--dly-delay") == 0) { parse_index_values(argv[++i], dlyo.delays, 8); }
+        else if (std::strcmp(arg, "--dly-feedback") == 0) { parse_index_values(argv[++i], dlyo.feedback, 8); }
+        else if (std::strcmp(arg, "--dly-gain") == 0) { parse_index_values(argv[++i], dlyo.gain, 8); }
+        else if (std::strcmp(arg, "--dly-pan-l") == 0) { parse_index_values(argv[++i], dlyo.pan_l, 8); }
+        else if (std::strcmp(arg, "--dly-pan-r") == 0) { parse_index_values(argv[++i], dlyo.pan_r, 8); }
+        else if (std::strcmp(arg, "--dly-wet") == 0) { dlyo.wet = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--dly-dry") == 0) { dlyo.dry = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--dly-mono") == 0) { dlyo.stereo = 0; }
         else if (std::strcmp(arg, "--target-level") == 0) { target_level = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--maxi-wet") == 0) { maxi_wet = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--maxi-dry") == 0) { maxi_dry = std::atof(argv[++i]); }
@@ -709,7 +842,7 @@ int main(int argc, char **argv) {
         return run_stage(stage, in_path, out_path, aural_drive, aural_odd, aural_even, aural_wet,
                          aural_dry, wide_intensity, wide_bypass, bands, eq_bands, filter_q,
                          master_gain, balance, normalization, leveling, target_level, maxi_wet,
-                         maxi_dry, lexo, out_float);
+                         maxi_dry, lexo, dlyo, out_float);
     }
 
     if (save_path != nullptr) {

@@ -37,7 +37,7 @@ cmake --build build/cmake -j
 
 ## 相对上游的改动（逐条记录）
 
-源码级改动只有三处，其余全部通过 `compat/` 兼容层吸收：
+源码级改动只有五处，其余全部通过 `compat/` 兼容层吸收：
 
 1. `dsp-cpp/DfxDspPrivate.cpp:31`：`#include "ptutil\dfxp\u_dfxp.h"` 改成 `#include "u_dfxp.h"`
    （反斜杠路径在 Linux 上无法解析）。
@@ -46,6 +46,18 @@ cmake --build build/cmake -j
    MSVC 下碰巧为零，Linux 上是未定义行为（实测崩在 `prelstFreeUp`）。
 3. `ptech-lib/pstr/pstrWide.cpp`：原文件是 UTF-16LE + BOM（MSVC 习惯），转成 UTF-8。
    内容未改，只为让 g++ 能读。
+4. 整个 `dsp-cpp` 与 `ptech-lib` 的 `long` 改成 `int32_t` / `unsigned long` 改成
+   `uint32_t`（`compat/rewrite_long.py` 幂等重写，86 个文件）。Windows 的 `long` 是
+   4 字节、Linux LP64 是 8 字节，DSP 代码里大量「把样本缓冲当 `long*` 解释」的写法
+   在 Linux 上会把 float 两两并成 8 字节，实测产生 NaN。
+5. 延迟/混响模块里「把指针截成 `(int32_t)` 再比较」的写法改成 `(intptr_t)`
+   （`ptutil/include/kerdelay.h`、`ptechDsp/Dly8/Dly8p.c`、`ptechDsp/Dly32/Dly832/dly8p32.c`、
+   `ptechDsp/Lex/Lex32/{Lex32.c,Lex32loc.c}`、`ptechDsp/Lex/Lex16/Lex16.c`）。上游这段
+   只在 `#ifndef DSP_TARGET` 的 PC 分支编译，32 位 DSP 上截断无害；64 位 Linux 上传入
+   指针后回绕判断失效，读指针会落到数组之前（实测 Dly8 段错误）。**比较的两侧必须一起
+   改**：只改左边、右边仍是 `(int32_t)` 时，右边截断成 32 位再符号扩展，比较结果反而
+   全错（Lex 残差会从 `-inf` 掉到 0 dB）。改完 Lex 的对拍仍然逐样本一致，24 组 golden
+   指纹也完全不变。
 
 ## 兼容层说明（`compat/`）
 

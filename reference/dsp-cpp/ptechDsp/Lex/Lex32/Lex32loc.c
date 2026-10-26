@@ -302,7 +302,7 @@ DSP_FUNC_DEF void DSPS_LEX_PROCESS(int32_t *lp_data, int l_length,
 			if(ptr > MasterEnd)
 				ptr -= MasterLen;
 			rp_MACRO = (float *)(ptr - s->pre_delay );
-			if((int32_t)rp_MACRO < (int32_t)MasterStart)
+			if((intptr_t)rp_MACRO < (intptr_t)MasterStart)
 				rp_MACRO += MasterLen;
 			tmp_b = *rp_MACRO;
 			next_out = *ptr;
@@ -401,7 +401,7 @@ DSP_FUNC_DEF void DSPS_LEX_PROCESS(int32_t *lp_data, int l_length,
 			float dl_in, dl_out;
 			float *tmp_ptr;
 			float y1, y2;
-			int32_t idly = (int32_t)delay_real;
+			int32_t idly = (intptr_t)delay_real;
 			float del = delay_real - idly;
 			ptr += s->lat5_dly_maxlen_l;
 			if(ptr > MasterEnd)
@@ -514,7 +514,7 @@ DSP_FUNC_DEF void DSPS_LEX_PROCESS(int32_t *lp_data, int l_length,
 			float dl_in, dl_out;
 			float *tmp_ptr;
 			float y1, y2;
-			int32_t idly = (int32_t)delay_real;
+			int32_t idly = (intptr_t)delay_real;
 			float del = delay_real - idly;
 			ptr += s->lat7_dly_maxlen_l;
 			if(ptr > MasterEnd)

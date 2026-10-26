@@ -14,6 +14,7 @@ use serde_json::Value;
 mod e2e;
 mod parity;
 mod stage_aural;
+mod stage_dly8;
 mod stage_eq;
 mod stage_lex;
 mod stage_maximizer;
@@ -40,6 +41,8 @@ enum Xtask {
     StageAural,
     StageWide,
     StageLex,
+    /// 只跑 Dly8 模块对拍
+    StageDly8,
     StageEq,
     StageMaximizer,
 }
@@ -71,6 +74,7 @@ fn cli() -> ClapCommand {
         )
         .subcommand(ClapCommand::new("stage-wide").about("Wide 模块级对拍：Rust Wide 对 dfx-ref"))
         .subcommand(ClapCommand::new("stage-lex").about("Lex 模块级对拍：Rust Lex 对 dfx-ref"))
+        .subcommand(ClapCommand::new("stage-dly8").about("Dly8 模块级对拍：Rust Dly8 对 dfx-ref"))
         .subcommand(ClapCommand::new("stage-eq").about("EQ 模块级对拍：Rust GraphicEq 对 dfx-ref"))
         .subcommand(
             ClapCommand::new("stage-maximizer")
@@ -90,6 +94,7 @@ fn subcommand_of(name: &str) -> Option<Xtask> {
         "stage-aural" => Some(Xtask::StageAural),
         "stage-wide" => Some(Xtask::StageWide),
         "stage-lex" => Some(Xtask::StageLex),
+        "stage-dly8" => Some(Xtask::StageDly8),
         "stage-eq" => Some(Xtask::StageEq),
         "stage-maximizer" => Some(Xtask::StageMaximizer),
         _ => None,
@@ -160,6 +165,7 @@ fn main() -> ExitCode {
         Xtask::StageAural => stage_aural::run(&workspace_root()),
         Xtask::StageWide => stage_wide::run(&workspace_root()),
         Xtask::StageLex => stage_lex::run(&workspace_root()),
+        Xtask::StageDly8 => stage_dly8::run(&workspace_root()),
         Xtask::StageEq => stage_eq::run(&workspace_root()),
         Xtask::StageMaximizer => stage_maximizer::run(&workspace_root()),
     };

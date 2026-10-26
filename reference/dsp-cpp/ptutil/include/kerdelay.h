@@ -63,7 +63,7 @@
 { \
 	float *rp_MACRO; \
 	rp_MACRO = (float *)(rp_data - i_delay ); \
-	if((int32_t)rp_MACRO < (int32_t)rp_start) \
+	if((intptr_t)rp_MACRO < (intptr_t)rp_start) \
 		rp_MACRO += (i_line_len); \
 	r_out = *rp_MACRO; \
 	*rp_data = r_in; \
@@ -88,7 +88,7 @@
 { \
 	float *rp_MACRO; \
 	rp_MACRO = (float *)(rp_data - *(volatile int32_t *)ip_del ); \
-	if((int32_t)rp_MACRO < (int32_t)rp_start) \
+	if((intptr_t)rp_MACRO < (intptr_t)rp_start) \
 		rp_MACRO += (i_line_len); \
 	r_out = *rp_MACRO; \
 	*rp_data = r_in + *(volatile float *)rp_fdbk * r_out; \
@@ -114,7 +114,7 @@
 { \
 	float *rp_MACRO; \
 	rp_MACRO = (float *)(rp_data - (int32_t)i_del ); \
-	if((int32_t)rp_MACRO < (int32_t)rp_start) \
+	if((intptr_t)rp_MACRO < (intptr_t)rp_start) \
 		rp_MACRO += (i_line_len); \
 	r_out = *rp_MACRO; \
 	*rp_data = r_in + (float)r_fdbk * r_out; \
@@ -165,13 +165,13 @@
  */
 #define kerGetDelayData(rp_start, i_line_len, rp_oldest, ip_delay, rp_out) \
 	rp_out = (float *)(rp_oldest - *(volatile int32_t *)ip_delay ); \
-	if((int32_t)rp_out < (int32_t)rp_start) \
+	if((intptr_t)rp_out < (intptr_t)rp_start) \
 		rp_out += i_line_len;
 		
 /* This is similar to above, but gets value directly instead of via a delay pointers */
 #define kerGetDelayDataDirect(rp_start, i_line_len, rp_oldest, i_delay, rp_out) \
 	rp_out = (float *)(rp_oldest - (int32_t )i_delay ); \
-	if((int32_t)rp_out < (int32_t)rp_start) \
+	if((intptr_t)rp_out < (intptr_t)rp_start) \
 		rp_out += i_line_len;
 
 /*
