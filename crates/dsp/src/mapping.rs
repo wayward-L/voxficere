@@ -287,7 +287,7 @@ pub struct AmbienceParameters {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
 
     #[test]
@@ -319,6 +319,38 @@ mod tests {
         let ratio_a = first / 0.095;
         let ratio_b = second / first;
         assert!((ratio_a - ratio_b).abs() < 1e-5, "{ratio_a} vs {ratio_b}");
+    }
+
+    #[test]
+    fn bass_boost_table_spans_full_midi_range() {
+        let table = BassBoostTable::new(48_000.0);
+        assert_eq!(table.len(), 128);
+        assert!(!table.is_empty());
+        assert!(table.calc(-1).is_none());
+        assert!(table.calc(128).is_none());
+
+        // MIDI 0 = 0 dB：上游把系数写成单位直通并关段。
+        let flat = table.calc(0).expect("midi 0");
+        assert!(!flat.on);
+        assert_eq!(flat.b0, 1.0);
+        assert_eq!(flat.b1, 0.0);
+        assert_eq!(flat.a2, 0.0);
+
+        // MIDI 127 = 15 dB：开段，且提升档与平台档系数不同。
+        let loud = table.calc(127).expect("midi 127");
+        assert!(loud.on);
+        assert!(loud.b0 > 1.0);
+        assert_ne!(loud.b1, flat.b1);
+    }
+
+    #[test]
+    fn bass_boost_table_depends_on_sample_rate() {
+        let at_44 = BassBoostTable::new(44_100.0).calc(100).expect("44.1k");
+        let at_48 = BassBoostTable::new(48_000.0).calc(100).expect("48k");
+        assert!(
+            (at_44.b0 - at_48.b0).abs() > 1e-6,
+            "不同采样率应给出不同系数"
+        );
     }
 
     #[test]
@@ -365,5 +397,90 @@ mod tests {
         let boost_full = quantizers.dynamic_boost_gain(10.0).unwrap();
         assert!((boost_zero - 1.0).abs() < 1e-6);
         assert!(boost_full > 1.0 && boost_full < 32.0);
+    }
+}
+
+/// bass boost 的单段滤波系数（上游 `struct filt2ndOrderBoostCutShelfFilterType`）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BassBoostFilter {
+    pub b0: f32,
+    pub b1: f32,
+    pub b2: f32,
+    /// 上游令 `a1 == b1`（`filtCalcParametric` 里 `f->a1 = f->b1`），这里保留字段以便对拍。
+    pub a1: f32,
+    pub a2: f32,
+    /// 该档是否真的在滤波（boost 为 0 时上游置 false，直接透传）。
+    pub on: bool,
+}
+
+/// bass boost 的 MIDI → 滤波系数表（`qntIToBoostCutInit` + `filtCalcParametric`）。
+///
+/// 上游参数（`ptutil/include/c_play.h`）：0–15 dB、中心 90 Hz、Q = 2.5、
+/// `FILT_BOOST_CUT`（parametric，不是 shelf）；`boost_factor = 15 / 127`。
+#[derive(Debug, Clone)]
+pub struct BassBoostTable {
+    filters: Vec<BassBoostFilter>,
+}
+
+impl BassBoostTable {
+    /// `DSP_PLY_BASSBOOST_*` 常量。
+    pub const MIN_DB: f32 = 0.0;
+    pub const MAX_DB: f32 = 15.0;
+    pub const CENTER_HZ: f32 = 90.0;
+    pub const Q: f32 = 2.5;
+
+    /// 按采样率建表（`array_size = 128`，MIDI 0..=127）。
+    pub fn new(sample_rate: f32) -> Self {
+        let size = (MIDI_MAX_VALUE - MIDI_MIN_VALUE + 1) as usize;
+        let span = (MIDI_MAX_VALUE - MIDI_MIN_VALUE) as f32;
+        // 上游：boost_factor = (max - min) / (realtype)(input_max - input_min)。
+        let boost_factor = (Self::MAX_DB - Self::MIN_DB) / span;
+        let mut filters = Vec::with_capacity(size);
+        for index in 0..size {
+            let boost_db = Self::MIN_DB + index as f32 * boost_factor;
+            // 上游 `filtCalcParametric`：boost 为 0 时不开段，直接把系数写成单位直通
+            // （b0 = 1、其余 0），注释里解释了为什么不能用「原样设计再加旁路」。
+            if boost_db == 0.0 {
+                filters.push(BassBoostFilter {
+                    b0: 1.0,
+                    b1: 0.0,
+                    b2: 0.0,
+                    a1: 0.0,
+                    a2: 0.0,
+                    on: false,
+                });
+                continue;
+            }
+            let design =
+                crate::eq::design_parametric(sample_rate, Self::CENTER_HZ, boost_db, Self::Q);
+            filters.push(BassBoostFilter {
+                b0: design.b0,
+                b1: design.b1,
+                b2: design.b2,
+                a1: design.b1,
+                a2: design.a2,
+                on: boost_db != 0.0,
+            });
+        }
+        Self { filters }
+    }
+
+    /// 查表；越界返回 `None`（上游 `qntIToBoostCutCalc` 越界返回 NOT_OKAY）。
+    pub fn calc(&self, midi: i32) -> Option<BassBoostFilter> {
+        let index = midi - MIDI_MIN_VALUE;
+        if index < 0 || index as usize >= self.filters.len() {
+            return None;
+        }
+        self.filters.get(index as usize).copied()
+    }
+
+    /// 表长。
+    pub fn len(&self) -> usize {
+        self.filters.len()
+    }
+
+    /// 表是否为空。
+    pub fn is_empty(&self) -> bool {
+        self.filters.is_empty()
     }
 }

@@ -32,6 +32,7 @@ extern "C" {
 #include "spectrum.h"
 #include "qnt.h"
 #include "midi.h"
+#include "filt.h"
 
 namespace {
 
@@ -1033,6 +1034,44 @@ static int run_dump_qnt(const char *path)
     return 0;
 }
 
+
+/* Dump the bass-boost boost/cut table (qntIToBoostCutInit + filtCalcParametric). */
+static int run_dump_bass(const char *path, int samp_freq)
+{
+    PT_HANDLE *handle = nullptr;
+    int rc = qntIToBoostCutInit(&handle, nullptr, MIDI_MIN_VALUE, MIDI_MAX_VALUE,
+                                DSP_PLY_BASSBOOST_MIN_VALUE, DSP_PLY_BASSBOOST_MAX_VALUE,
+                                DSP_PLY_BASSBOOST_CENTER_FREQ, (realtype)samp_freq,
+                                DSP_PLY_BASSBOOST_Q, FILT_BOOST_CUT);
+    if (rc != OKAY || handle == nullptr) {
+        std::fprintf(stderr, "dfx-ref: qntIToBoostCutInit failed (rc=%d)\n", rc);
+        return 3;
+    }
+
+    FILE *out = std::fopen(path, "w");
+    if (out == nullptr) {
+        std::fprintf(stderr, "dfx-ref: cannot open %s\n", path);
+        return 2;
+    }
+
+    for (int midi = MIDI_MIN_VALUE; midi <= MIDI_MAX_VALUE; midi++) {
+        struct filt2ndOrderBoostCutShelfFilterType filter;
+        std::memset(&filter, 0, sizeof(filter));
+        if (qntIToBoostCutCalc(handle, midi, &filter) != OKAY) {
+            std::fprintf(stderr, "dfx-ref: qntIToBoostCutCalc failed at %d\n", midi);
+            std::fclose(out);
+            return 4;
+        }
+        std::fprintf(out, "%d,%.9g,%.9g,%.9g,%.9g,%.9g,%d\n", midi, (double)filter.b0,
+                     (double)filter.b1, (double)filter.b2, (double)filter.a1,
+                     (double)filter.a2, (int)filter.section_on_flag);
+    }
+
+    std::fclose(out);
+    std::printf("dfx-ref: dumped bass boost table (%d Hz) to %s\n", samp_freq, path);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *in_path = nullptr;
     const char *out_path = nullptr;
@@ -1040,6 +1079,7 @@ int main(int argc, char **argv) {
     const char *save_path = nullptr;
     const char *stage = nullptr;
     const char *dump_qnt_path = nullptr;
+    const char *dump_bass_path = nullptr;
     LexOptions lexo;
     DlyOptions dlyo;
     PlayOptions playo;
@@ -1091,6 +1131,7 @@ int main(int argc, char **argv) {
         else if (std::strcmp(arg, "--save") == 0) { save_path = argv[++i]; }
         else if (std::strcmp(arg, "--stage") == 0) { stage = argv[++i]; }
         else if (std::strcmp(arg, "--dump-qnt") == 0) { dump_qnt_path = argv[++i]; }
+        else if (std::strcmp(arg, "--dump-bass") == 0) { dump_bass_path = argv[++i]; }
         else if (std::strcmp(arg, "--float") == 0) { out_float = true; }
         else if (std::strcmp(arg, "--lex-roomsize") == 0) { lexo.roomsize = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--lex-decay") == 0) { lexo.decay = std::atof(argv[++i]); }
@@ -1193,6 +1234,9 @@ int main(int argc, char **argv) {
     const bool spectrum_stage_main = (stage != nullptr) && std::strcmp(stage, "spectrum") == 0;
     if (dump_qnt_path != nullptr) {
         return run_dump_qnt(dump_qnt_path);
+    }
+    if (dump_bass_path != nullptr) {
+        return run_dump_bass(dump_bass_path, rate);
     }
 
     if (save_path == nullptr && in_path == nullptr) {

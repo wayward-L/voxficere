@@ -369,3 +369,21 @@ UI 的 0–10 旋钮到 DSP 参数是三层：
 
 `cargo xtask stage-mapping`：参考侧 `dfx-ref --dump-qnt` 打印 5 张表共 640 项
 （`%.9g`），Rust 用同参数重建后逐项比较，门限 1e-7。当前 640 项全部一致。
+
+### bass boost 表（`qntIToBoostCutInit`）
+
+`dfxpQnt.cpp:530` 的 `dfxp_InitDynamicQnts()` 建的是**参数均衡**（`FILT_BOOST_CUT`，
+不是 shelf）：0–15 dB、中心 **90 Hz**、**Q = 2.5**，`boost_factor = 15/127`，逐档调
+`filtCalcParametric`。
+
+两个细节：
+
+1. 生效的常量是 `c_play.h` 里**第三组**（0/15/90/2.5）；前两组（12 dB/100 Hz/1.5、
+   15 dB/73.4 Hz/2.5）在注释里，已废弃。
+2. **boost 为 0 的那一档不能走设计函数**：上游 `filtCalcParametric` 对 `boost == 0`
+   直接写 `section_on_flag = FALSE; b0 = 1.0; b1 = b2 = a1 = a2 = 0.0`，注释说明
+   「0 dB 设计出来的系数分子分母相消，但把 Q 一起压扁到 0.2，直接单位直通又会 boink」。
+   Rust 侧照抄这个单位直通，否则 MIDI 0 的 b1/b2/a1/a2 会差 1.9 左右。
+
+`cargo xtask stage-mapping` 顺带对拍 44.1 kHz 与 48 kHz 两张表：128 档 × 2 × 6 项
+共 1536 项全部一致（`dfx-ref --dump-bass`）。

@@ -415,18 +415,23 @@ fn apply_unity(section: &mut Section) {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Design {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a2: f32,
+pub(crate) struct Design {
+    pub(crate) b0: f32,
+    pub(crate) b1: f32,
+    pub(crate) b2: f32,
+    pub(crate) a2: f32,
 }
 
 /// 上游 `filtCalcParametric()`：Q 限幅 → 双线性变换 → 归一化。
 ///
 /// 上游的 `realtype` 与 `biqdRealtype` 都是 **float**，只有 `tan/sqrt/pow/atan2/asin`
 /// 走 double 再截断回 float。这里逐句照抄这个精度顺序，否则残差压在 −100 dBFS 左右。
-fn design_parametric(sample_rate: f32, center_hz: f32, boost_db: f32, q_in: f32) -> Design {
+pub(crate) fn design_parametric(
+    sample_rate: f32,
+    center_hz: f32,
+    boost_db: f32,
+    q_in: f32,
+) -> Design {
     const Q_UPPER_LIMIT_FREQ: f32 = 60.0;
     const Q_LOWER_LIMIT_FREQ: f32 = 20.0;
     const Q_UPPER_LIMIT: f32 = 20.0;
