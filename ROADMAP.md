@@ -26,7 +26,7 @@
 
 ### M2 — DSP
 
-进度：EQ 已移植并 bit-exact，含主增益/平衡/归一化增益级与音量均衡（`cargo xtask stage-eq`，71 组，含 20 秒安静素材）；Maximizer 已移植并 bit-exact（`cargo xtask stage-maximizer`，24 组，覆盖限幅与 wet/dry）；Aural（ambience）已移植并 bit-exact（`cargo xtask stage-aural`，24 组）；Wide（surround）已移植并 bit-exact（`cargo xtask stage-wide`，20 组，V2.0.3 版处理只用中置/侧向分解、延迟线参数是死代码）；四者都进了 CI；Lex（fidelity 的混响）已移植并 bit-exact（`cargo xtask stage-lex`，20 组，立体声全设置）；Dly8（延迟/梳状/乒乓积木）已移植并 bit-exact（`cargo xtask stage-dly8`，24 组）。DFX 的实际 DSP 只有一个函数 `ply0`（`Play32.c`），它内部串联 Aural/Lex/Dly8/Maximizer/Widener——积木已齐，下一步是拼成 `Play` 链，最后做频谱。
+进度：EQ 已移植并 bit-exact，含主增益/平衡/归一化增益级与音量均衡（`cargo xtask stage-eq`，71 组，含 20 秒安静素材）；Maximizer 已移植并 bit-exact（`cargo xtask stage-maximizer`，24 组，覆盖限幅与 wet/dry）；Aural（ambience）已移植并 bit-exact（`cargo xtask stage-aural`，24 组）；Wide（surround）已移植并 bit-exact（`cargo xtask stage-wide`，20 组，V2.0.3 版处理只用中置/侧向分解、延迟线参数是死代码）；四者都进了 CI；Lex（fidelity 的混响）已移植并 bit-exact（`cargo xtask stage-lex`，20 组，立体声全设置）；Dly8（延迟/梳状/乒乓积木）已移植并 bit-exact（`cargo xtask stage-dly8`，24 组）。DFX 的实际 DSP 只有一个函数 `ply0`（`Play32.c`），它内部串联 Aural/Lex/Dly8/Maximizer/Widener——`Play` 链（`ply0`）已拼好并 bit-exact（`cargo xtask stage-play`，32 组，覆盖全开/单模块/耳机/bypass；交叉馈入在上游是死代码，headphone 只走 Dly8）；最后剩频谱。
 
 `reference/` 下把上游 `dsp/` 编成离线参考 CLI（`dfx-ref`），再逐模块移植到
 `crates/dsp`；`cargo xtask parity` 做模块级对拍。

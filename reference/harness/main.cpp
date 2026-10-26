@@ -22,6 +22,7 @@ extern "C" {
 #include "c_aural.h"
 #include "c_lex.h"
 #include "c_dly1.h"
+#include "c_play.h"
 #include "c_wid.h"
 #include "comSftwr.h"
 }
@@ -50,6 +51,23 @@ struct DlyOptions {
     }
 };
 
+static size_t parse_csv_doubles(const char *text, double *out, size_t count) {
+    size_t used = 0;
+    const char *cursor = text;
+    while (cursor != nullptr && *cursor != '\0' && used < count) {
+        char *end = nullptr;
+        out[used] = std::strtod(cursor, &end);
+        if (end == cursor) { break; }
+        ++used;
+        if (*end == ',') {
+            cursor = end + 1;
+        } else {
+            break;
+        }
+    }
+    return used;
+}
+
 static void parse_index_values(const char *text, double *out, size_t count) {
     std::string input(text);
     size_t start = 0;
@@ -70,6 +88,29 @@ static void parse_index_values(const char *text, double *out, size_t count) {
         start = comma + 1;
     }
 }
+
+struct PlayOptions {
+    bool bypass = false;
+    bool aural = true;
+    bool lex = true;
+    bool wide = true;
+    bool bass = false;
+    bool headphone = false;
+    double aural_drive = 1.76993;
+    double aural_odd = 1.5;
+    double aural_even = 0.0;
+    double lex_roomsize = 1.0;
+    double lex_decay = 0.565664;
+    double lex_lat6 = 0.5;
+    double wide_intensity = 0.354331;
+    double bass_b0 = 1.0;
+    double bass_b1 = 0.0;
+    double bass_b2 = 0.0;
+    double bass_a2 = 0.0;
+    double max_target = 0.32;
+    double wet = 1.0;
+    double dry = 0.0;
+};
 
 struct LexOptions {
     double roomsize = -1.0;
@@ -331,6 +372,7 @@ int run_stage(const char *stage,
               double maxi_dry,
               const LexOptions &lexo,
               const DlyOptions &dlyo,
+              const PlayOptions &playo,
               bool out_float) {
     if (in_path == nullptr || out_path == nullptr) {
         usage();
@@ -338,7 +380,8 @@ int run_stage(const char *stage,
     }
     if (std::strcmp(stage, "eq") != 0 && std::strcmp(stage, "maximizer") != 0 &&
         std::strcmp(stage, "aural") != 0 && std::strcmp(stage, "wide") != 0 &&
-        std::strcmp(stage, "lex") != 0 && std::strcmp(stage, "dly8") != 0) {
+        std::strcmp(stage, "lex") != 0 && std::strcmp(stage, "dly8") != 0 &&
+        std::strcmp(stage, "play") != 0) {
         std::fprintf(stderr, "未知模块: %s（目前有 eq、maximizer、aural、wide、lex、dly8）\n", stage);
         return 2;
     }
@@ -522,6 +565,122 @@ int run_stage(const char *stage,
             return 1;
         }
         std::printf("dfx-ref: stage=dly8 frames=%zu\n", frames);
+        return 0;
+    }
+
+    if (std::strcmp(stage, "play") == 0) {
+        // 五块子模块参数区依次排布（每块 2 * DSPS_MAX_NUM_PARAMS 个 float），
+        // Play 自己的字段覆盖在第一块上（c_play.h 的 DSP_PLAY_* 字偏移）。
+        const size_t block = 2 * DSPS_MAX_NUM_PARAMS;
+        std::vector<float> params(5 * block, 0.0f);
+        std::vector<float> memory(DSPS_SOFT_MEM_PLAY_LENGTH + 1024, 0.0f);
+        std::vector<float> state(5 * DSPS_NUM_STATE_VARS + 64, 0.0f);
+        const float rate = static_cast<float>(wav.sample_rate);
+
+        int32_t *flags = reinterpret_cast<int32_t *>(params.data());
+        flags[DSP_PLAY_STEREO_MODE_INDEX] = 1;
+        if (dspsPlayInit(params.data(), memory.data(), static_cast<int>(memory.size()),
+                         state.data(), DSPS_INIT_PARAMS | DSPS_INIT_MEMORY, rate) != OKAY) {
+            std::fprintf(stderr, "dfx-ref: dspsPlayInit 失败\n");
+            return 1;
+        }
+
+        struct dspPlayStructType *s = reinterpret_cast<struct dspPlayStructType *>(params.data());
+        s->bypass_on = playo.bypass ? 1L : 0L;
+        s->activator_on = playo.aural ? 1L : 0L;
+        s->ambience_on = playo.lex ? 1L : 0L;
+        s->widener_on = playo.wide ? 1L : 0L;
+        s->bassboost_on = playo.bass ? 1L : 0L;
+        s->headphone_on = playo.headphone ? 1L : 0L;
+        s->b0 = static_cast<float>(playo.bass_b0);
+        s->b1 = static_cast<float>(playo.bass_b1);
+        s->b2 = static_cast<float>(playo.bass_b2);
+        s->a2 = static_cast<float>(playo.bass_a2);
+
+        // 每块参数区的公共字段：立体声标志在第 4 个字，dry/wet 在第 10/11 个字。
+        for (size_t index = 0; index < 5; ++index) {
+            float *sub = params.data() + index * block;
+            reinterpret_cast<int32_t *>(sub)[DSP_PLAY_STEREO_MODE_INDEX] = 1;
+            sub[10] = static_cast<float>(playo.dry);
+            sub[11] = static_cast<float>(playo.wet);
+        }
+
+        // Aural（fidelity）
+        {
+            struct dspAuralStructType *a = reinterpret_cast<struct dspAuralStructType *>(params.data());
+            a->aural_drive = static_cast<float>(playo.aural_drive);
+            a->aural_odd = static_cast<float>(playo.aural_odd);
+            a->aural_even = static_cast<float>(playo.aural_even);
+        }
+        // Lex（ambience）
+        {
+            struct dspLexStructType *l = reinterpret_cast<struct dspLexStructType *>(params.data() + block);
+            l->roomsize = static_cast<float>(playo.lex_roomsize);
+            l->decay = static_cast<float>(playo.lex_decay);
+            l->lat6_coeff = static_cast<float>(playo.lex_lat6);
+
+            // Lex 的环形缓冲布局依赖 roomsize，改完必须重建（单独 stage lex 时也是两步）。
+            float *lex_params = params.data() + block;
+            float *lex_memory = memory.data() + DSPS_SOFT_MEM_AURAL_ENHANCER_LENGTH;
+            float *lex_state = state.data() + DSPS_NUM_STATE_VARS;
+            dspsLexReverbInit(lex_params, lex_memory, DSPS_SOFT_MEM_LEX_LENGTH,
+                              lex_state, DSPS_RE_INIT_MEMORY, wav.sample_rate);
+        }
+        // Wide（surround）
+        {
+            struct dspWideStructType *w = reinterpret_cast<struct dspWideStructType *>(params.data() + 2 * block);
+            w->intensity = static_cast<float>(playo.wide_intensity);
+        }
+        // Dly8（耳机）
+        {
+            float *d = params.data() + 3 * block;
+            reinterpret_cast<int32_t *>(d)[DSP_PLAY_STEREO_MODE_INDEX] = 1;
+            d[10] = 0.5f;
+            d[11] = 0.5f;
+        }
+        // Maximizer（dynamic boost）
+        {
+            struct dspMaxiStructType *m = reinterpret_cast<struct dspMaxiStructType *>(params.data() + 4 * block);
+            m->target_level = static_cast<float>(playo.max_target);
+            m->wet_gain = 1.0f;
+            m->dry_gain = 0.0f;
+        }
+
+        const size_t frames = wav.samples.size() / wav.channels;
+        std::vector<float> data(frames * wav.channels);
+        for (size_t i = 0; i < data.size(); ++i) {
+            data[i] = static_cast<float>(wav.samples[i]) * (1.0f / 32768.0f);
+        }
+        const int window = 256;
+        for (size_t offset = 0; offset < frames; offset += window) {
+            const int count = static_cast<int>(std::min<size_t>(window, frames - offset));
+            dspsPlayProcess32(reinterpret_cast<int32_t *>(data.data() + offset * wav.channels), count,
+                              params.data(), memory.data(), state.data(), nullptr,
+                              COM_32_BIT_FLOAT_SAMPLES);
+        }
+        if (out_float) {
+            for (size_t i = 0; i < data.size(); ++i) {
+                if (!(data[i] == data[i])) { data[i] = 0.0f; }
+            }
+            if (!save_wav_float(out_path, data, wav.sample_rate, wav.channels, &error)) {
+                std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+                return 1;
+            }
+            std::printf("dfx-ref: stage=play frames=%zu target=%.4f\n", frames, playo.max_target);
+            return 0;
+        }
+        for (size_t i = 0; i < data.size(); ++i) {
+            float value = data[i];
+            if (!(value == value)) { value = 0.0f; }
+            if (value > 1.0f) { value = 1.0f; }
+            if (value < -1.0f) { value = -1.0f; }
+            wav.samples[i] = static_cast<int16_t>(std::lround(value * 32767.0f));
+        }
+        if (!save_wav(out_path, wav, &error)) {
+            std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+            return 1;
+        }
+        std::printf("dfx-ref: stage=play frames=%zu\n", frames);
         return 0;
     }
 
@@ -731,6 +890,7 @@ int main(int argc, char **argv) {
     const char *stage = nullptr;
     LexOptions lexo;
     DlyOptions dlyo;
+    PlayOptions playo;
     bool out_float = false;
     const char *preset_name = "parity";
     int rate = 0;
@@ -795,6 +955,46 @@ int main(int argc, char **argv) {
         else if (std::strcmp(arg, "--dly-wet") == 0) { dlyo.wet = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--dly-dry") == 0) { dlyo.dry = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--dly-mono") == 0) { dlyo.stereo = 0; }
+        else if (std::strcmp(arg, "--play-flags") == 0) {
+            playo.aural = false;
+            playo.lex = false;
+            playo.wide = false;
+            playo.bass = false;
+            playo.headphone = false;
+            const char *list = argv[++i];
+            if (std::strstr(list, "aural") != nullptr) { playo.aural = true; }
+            if (std::strstr(list, "lex") != nullptr) { playo.lex = true; }
+            if (std::strstr(list, "wide") != nullptr) { playo.wide = true; }
+            if (std::strstr(list, "bass") != nullptr) { playo.bass = true; }
+            if (std::strstr(list, "headphone") != nullptr) { playo.headphone = true; }
+        }
+        else if (std::strcmp(arg, "--play-bypass") == 0) { playo.bypass = true; }
+        else if (std::strcmp(arg, "--play-aural") == 0) {
+            double values[3] = {playo.aural_drive, playo.aural_odd, playo.aural_even};
+            parse_csv_doubles(argv[++i], values, 3);
+            playo.aural_drive = values[0];
+            playo.aural_odd = values[1];
+            playo.aural_even = values[2];
+        }
+        else if (std::strcmp(arg, "--play-lex") == 0) {
+            double values[3] = {playo.lex_roomsize, playo.lex_decay, playo.lex_lat6};
+            parse_csv_doubles(argv[++i], values, 3);
+            playo.lex_roomsize = values[0];
+            playo.lex_decay = values[1];
+            playo.lex_lat6 = values[2];
+        }
+        else if (std::strcmp(arg, "--play-wide") == 0) { playo.wide_intensity = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--play-bass") == 0) {
+            double values[4] = {playo.bass_b0, playo.bass_b1, playo.bass_b2, playo.bass_a2};
+            parse_csv_doubles(argv[++i], values, 4);
+            playo.bass_b0 = values[0];
+            playo.bass_b1 = values[1];
+            playo.bass_b2 = values[2];
+            playo.bass_a2 = values[3];
+        }
+        else if (std::strcmp(arg, "--play-max") == 0) { playo.max_target = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--play-wet") == 0) { playo.wet = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--play-dry") == 0) { playo.dry = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--target-level") == 0) { target_level = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--maxi-wet") == 0) { maxi_wet = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--maxi-dry") == 0) { maxi_dry = std::atof(argv[++i]); }
@@ -842,7 +1042,7 @@ int main(int argc, char **argv) {
         return run_stage(stage, in_path, out_path, aural_drive, aural_odd, aural_even, aural_wet,
                          aural_dry, wide_intensity, wide_bypass, bands, eq_bands, filter_q,
                          master_gain, balance, normalization, leveling, target_level, maxi_wet,
-                         maxi_dry, lexo, dlyo, out_float);
+                         maxi_dry, lexo, dlyo, playo, out_float);
     }
 
     if (save_path != nullptr) {

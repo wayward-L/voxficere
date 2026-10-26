@@ -271,3 +271,43 @@ DFX 只注册**一个** DSP 函数（`DFXP_DSP_FUNCTION_NAME = "ply0"`，见
 
 `cargo xtask stage-dly8` 覆盖 6 种设置（纯干声/单抽头 50 ms/带 0.5 反馈/乒乓左右分声像/
 三抽头混合/干湿 0.6:0.4）× 4 种输入 = **24 组**，全部 bit-identical。
+
+## Play 链（`ply0`）
+
+DFX 在 DSP 里只注册**一个**处理函数 `ply0`（`reference/dsp-cpp/ptechDsp/Play/Play32/Play32.c`，
+1208 行）。它不是"五个独立效果"，而是把积木串成一条固定顺序的链：
+
+```
+bypass_on → 人声消除（默认关） → Aural → Lex → Wide → bass biquad
+          → headphone（Dly8） → Maximizer（永远执行）
+```
+
+子模块共享一块参数区，第 i 块地址 = `params + i * 2 * DSPS_MAX_NUM_PARAMS`，内存与状态
+同理按 `DSPS_SOFT_MEM_<X>_LENGTH` / `DSPS_NUM_STATE_VARS` 递增；立体声标志写进每块参数区
+的第 4 个字（`DSP_PLAY_STEREO_MODE_INDEX`）。
+
+移植要点：
+
+- **改 Lex 的 roomsize 之后必须重建布局**。`dspsPlayInit` 在初始化时按当时的 roomsize
+  算好环形缓冲各段长度；在 `dspsPlayInit` 之后写 `roomsize/decay/lat6_coeff` 而不重算，
+  Lex 立刻从 −inf 掉到 0.6…2.2 dBFS 残差。参考侧 harness 的 play 分支因此在写完参数后
+  补一次 `dspsLexReverbInit(..., DSPS_RE_INIT_MEMORY, rate)`（与单独 `--stage lex` 的两步
+  走法一致）。Rust 侧对应 `Lex::set_roomsize` 内部的 `rebuild()`。
+- **交叉馈入是死代码**。整段在 `#ifdef PLY_DO_CROSS_FEED` 里，而这个宏在仓库里从未定义
+  过（`grep -rn PLY_DO_CROSS_FEED` 只命中 `#ifdef` 本身）。所以实际构建的 headphone 路径
+  **只有 Dly8**，`crates/dsp/src/play.rs` 用 `CROSS_FEED_ENABLED = false` 如实反映，
+  `head_delay` 相关字段与 `CROSSFEED_GAIN = 0.707` 只作以后启用的预留。
+- **Maximizer 永远执行**，UI 关闭 dynamic boost 时是把它的 `target_level` 设成单位增益
+  语义，而不是跳过这一级。Rust 侧同样无条件调用。
+- bass boost 是 Play 内的单段 biquad（不是子模块），注释说明它由
+  `kerSosFiltDirectForm2TransPara` 改写而来，假定 `b1 == a1`，系数序 `b0, b1, b2, a2`：
+  `out = w1 + b0*(in + 1e-30); w1 = (in-out)*b1 + w2; w2 = b2*in - a2*out;`。
+
+效果值到参数的映射在 `dfxpComm.cpp`（M3 的引擎层要用）：fidelity → `AURAL_DRIVE`、
+ambience → Lex 的 `decay/lat6_coeff/wet/dry`（roomsize 固定 64）、surround →
+`DSP_WID_INTENSITY`、dynamic boost → `MAXIMIZE_GAIN_BOOST`、bass → 上面的 biquad，
+中间还要过 `qntIToRCalc` 的 MIDI 0–100 量化表 —— 这层**尚未移植**，目前对拍是直接设内部
+参数。
+
+`cargo xtask stage-play` 覆盖 8 种链配置（全开/只 fidelity/只 ambience/只 surround/只 bass/
+耳机/全关/bypass）× 4 种输入 = **32 组**，全部 bit-identical。
