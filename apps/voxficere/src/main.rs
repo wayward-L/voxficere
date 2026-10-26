@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Arg, ArgAction, Command};
 use voxficere_audio_io::{AudioGraph, GraphOptions, list_devices, restore_default_sink};
-use voxficere_automation::{Response, handle_line};
+use voxficere_automation::{ControlServer, Response, handle_line};
 use voxficere_dsp::CommandQueue;
 use voxficere_engine::Engine;
 use voxficere_format::{AudioState, clear_audio_state, load_audio_state, save_audio_state};
@@ -65,13 +65,35 @@ fn main() -> ExitCode {
     }
 }
 
+/// 把一条请求发给正在运行的实例；没有实例时返回 `None`。
+fn forward_to_instance(request: &str) -> Option<std::io::Result<String>> {
+    use std::io::{BufRead, BufReader, Write};
+
+    let path = voxficere_format::paths::control_socket().ok()?;
+    let stream = std::os::unix::net::UnixStream::connect(path).ok()?;
+    Some((|| {
+        let mut writer = stream.try_clone()?;
+        let mut reader = BufReader::new(stream);
+        writeln!(writer, "{request}")?;
+        writer.flush()?;
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        Ok(line)
+    })())
+}
+
 fn run() -> anyhow::Result<ExitCode> {
     let matches = cli().get_matches();
     let headless = matches.get_flag("headless");
     let mut engine = Engine::new();
 
     if let Some(raw) = matches.get_one::<String>("command") {
-        let output = handle_line(&mut engine, raw);
+        // 有实例在跑就转发过去；没有才就地执行（M0 起的老行为）。
+        let output = match forward_to_instance(raw) {
+            Some(Ok(output)) => output,
+            Some(Err(error)) => anyhow::bail!("转发给运行中的实例失败：{error}"),
+            None => handle_line(&mut engine, raw),
+        };
         print!("{output}");
 
         let response: Response = serde_json::from_str(output.trim_end())?;
@@ -133,7 +155,27 @@ fn run() -> anyhow::Result<ExitCode> {
 
     report_devices(&mut engine);
 
-    graph.run_until(deadline);
+    let socket = voxficere_format::paths::control_socket()?;
+    let server = ControlServer::bind(&socket, engine)?;
+    let engine_handle = server.engine();
+    let stop = server.stop_flag();
+    eprintln!("{APP_NAME}: 控制通道 {}", socket.display());
+    std::thread::spawn(move || {
+        if let Err(error) = server.run() {
+            eprintln!("{APP_NAME}: 控制通道退出：{error}");
+        }
+    });
+
+    graph.run_until_with(deadline, || {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        if let Ok(mut engine) = engine_handle.try_lock() {
+            engine.set_devices(graph.devices());
+            engine.set_stats(graph.stats());
+        }
+        true
+    });
 
     if let Err(error) = clear_audio_state() {
         eprintln!("{APP_NAME}: 清理运行状态失败：{error}");

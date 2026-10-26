@@ -59,4 +59,5 @@ cargo xtask e2e       # 私有 PipeWire 实例里的端到端音频测试
 - 配置：`$XDG_CONFIG_HOME/voxficere/config.toml`
 - 状态：`$XDG_STATE_HOME/voxficere/state.toml`
 - 用户预设：`$XDG_DATA_HOME/voxficere/presets/*.vxf`
-- 控制 socket：`$XDG_RUNTIME_DIR/voxficere/control.sock`（0600）
+- 控制 socket：`$XDG_RUNTIME_DIR/voxficere/control.sock`（0600）；
+  用 `VOXFICERE_CONTROL_SOCKET=<path>` 可整条覆盖（沙箱/多实例联调/测试用）

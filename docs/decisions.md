@@ -218,3 +218,21 @@ WirePlumber 0.5 的 `find-defined-target.lua` 只按 `object.serial`（数字）
 
 还原走 `crates/audio-io/src/restore.rs`：等 `default` 元数据出现（2 秒超时）后写
 `default.audio.sink`，并 flush 150 ms，避免进程先退出、请求没发出去。
+
+## ADR-0021 控制通道：本机 Unix socket + JSONL
+
+命令必须走同一条通道（UI/CLI/将来的 MCP），不做"进程内快捷方式"：
+
+- 地址 `$XDG_RUNTIME_DIR/voxficere/control.sock`，权限 **0600**（同用户其它进程也连不上，
+  另配 `peer_cred` 校验后再说）；`VOXFICERE_CONTROL_SOCKET` 可整条覆盖，因为沙箱与
+  测试里 `$XDG_RUNTIME_DIR` 常常不可写。
+- 协议是**一行一个 JSON**，与 M0 的 `automation::handle_line` 完全同一套语义：请求
+  `{"id","params","seq"}`、响应 `{"seq","ok","result"|"error"}`、事件
+  `{"event","params"}`。
+- 一个连接一个线程，进程内只有 `Mutex<Engine>` 一把锁；音频线程只从无锁命令队列取
+  命令，永远不碰这里的锁（ADR-0022）。
+- 变更类命令成功后会向所有连接广播 `state.changed`（只读命令不广播），UI 因此可以
+  只订阅、不轮询。
+- `app.quit` 由服务端置停止标志，主循环下一个 tick 退出；socket 文件随进程删除。
+- `voxficere --command '<JSON>'` 先尝试连 socket 转发给运行中的实例，连不上才就地执行
+  —— 避免"命令行改了设置但 GUI 不知道"的双份状态。

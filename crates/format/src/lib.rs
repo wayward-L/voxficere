@@ -210,7 +210,14 @@ pub mod paths {
     }
 
     /// 控制 socket 路径。
+    /// 控制 socket 路径。
+    ///
+    /// `VOXFICERE_CONTROL_SOCKET` 可以整条覆盖（沙箱/测试/多实例联调时用），
+    /// 否则落在 `$XDG_RUNTIME_DIR/voxficere/control.sock`。
     pub fn control_socket() -> Result<PathBuf, FormatError> {
+        if let Some(path) = std::env::var_os("VOXFICERE_CONTROL_SOCKET") {
+            return Ok(PathBuf::from(path));
+        }
         Ok(runtime_dir()?.join("control.sock"))
     }
 }

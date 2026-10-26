@@ -12,6 +12,9 @@
 //! {"seq":1,"ok":false,"error":{"code":"rejected","message":"..."}}
 //! ```
 
+pub mod server;
+pub use server::ControlServer;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

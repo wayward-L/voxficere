@@ -276,6 +276,16 @@ impl AudioGraph {
     /// 截止时间；信号源在函数内创建，返回前析构，因此不必把它存进 `AudioGraph`
     /// （那会变成自引用）。
     pub fn run_until(&self, deadline: Option<std::time::Instant>) {
+        self.run_until_with(deadline, || true);
+    }
+
+    /// 同 [`Self::run_until`]，但每个 tick 调一次 `on_tick`；
+    /// 返回 `false` 时提前退出（控制面收到 `app.quit` 用）。
+    pub fn run_until_with(
+        &self,
+        deadline: Option<std::time::Instant>,
+        mut on_tick: impl FnMut() -> bool,
+    ) {
         let loop_ = self.mainloop.loop_();
         let stopped = Rc::new(Cell::new(false));
 
@@ -290,6 +300,9 @@ impl AudioGraph {
 
         let tick = std::time::Duration::from_millis(50);
         while !stopped.get() {
+            if !on_tick() {
+                break;
+            }
             // 元数据可能比 registry 晚到，没接管成功就继续重试。
             if !self.shared.owns_default.get() {
                 adopt_default(&self.shared);
