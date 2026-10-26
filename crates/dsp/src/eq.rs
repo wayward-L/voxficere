@@ -60,6 +60,14 @@ const BAND_TABLES: &[(usize, &[f32])] = &[
 /// 固定段数对应的 `(min_band_freq, max_band_freq)`（决定 Q）。
 ///
 /// 与上游一致：5/10/15/20 段的上限是 16 kHz，只有 31 段到 20 kHz。
+/// `10^(db/20)`：上游是 `powf`，这里用 double 算再落回 f32，保证与参考逐位一致。
+fn linear_from_db(db: f32) -> f32 {
+    if !db.is_finite() {
+        return 1.0;
+    }
+    10.0f32.powf(db / 20.0)
+}
+
 fn band_limits(num_bands: usize) -> (f32, f32) {
     match num_bands {
         5 | 10 => (62.5, 16000.0),
@@ -92,6 +100,10 @@ pub struct GraphicEq {
     sample_rate: f32,
     master_gain: f32,
     balance: [f32; 2],
+    /// 归一化目标 RMS（上游 `sosSetNormalization` 的 `target_rms`）。1.0 = 关闭。
+    target_rms: f32,
+    /// 归一化增益的平滑状态（上游 `normalization_gain`，初值 1.0）。
+    normalization_gain: f32,
     q_multiplier: f32,
 }
 
@@ -113,6 +125,8 @@ impl GraphicEq {
             },
             master_gain: 1.0,
             balance: [1.0, 1.0],
+            target_rms: 1.0,
+            normalization_gain: 1.0,
             q_multiplier: 1.0,
         };
         let (min_hz, max_hz) = band_limits(num_bands);
@@ -147,6 +161,28 @@ impl GraphicEq {
     /// 设置主增益（线性倍数）。
     pub fn set_master_gain(&mut self, gain: f32) {
         self.master_gain = if gain.is_finite() { gain } else { 1.0 };
+    }
+
+    /// 设置主增益（dB，上游 `GraphicEqSetMasterGain`）。
+    pub fn set_master_gain_db(&mut self, gain_db: f32) {
+        self.set_master_gain(linear_from_db(gain_db));
+    }
+
+    /// 设置左右平衡（dB，上游 `GraphicEqSetBalance`）：正值压左声道，负值压右声道。
+    pub fn set_balance_db(&mut self, balance_db: f32) {
+        let mut left = 1.0;
+        let mut right = 1.0;
+        if balance_db > 0.0 {
+            left = linear_from_db(-balance_db);
+        } else if balance_db < 0.0 {
+            right = linear_from_db(balance_db);
+        }
+        self.set_balance(left, right);
+    }
+
+    /// 设置归一化目标（dB，上游 `GraphicEqSetNormalization`）：按 buffer RMS 把电平拉向目标。
+    pub fn set_normalization_db(&mut self, gain_db: f32) {
+        self.target_rms = linear_from_db(gain_db);
     }
 
     /// 设置左右平衡（线性倍数）。
@@ -237,6 +273,7 @@ impl GraphicEq {
             return false;
         }
         let frames = buffer.len() / channels;
+        let mut sum_squares = 0.0f32;
         for frame in 0..frames {
             let base = frame * channels;
             for channel in 0..channels {
@@ -259,10 +296,45 @@ impl GraphicEq {
                 } else {
                     1.0
                 };
-                buffer[base + channel] = sample * self.master_gain * balance;
+                let value = sample * self.master_gain * balance;
+                buffer[base + channel] = value;
+                if self.target_rms != 1.0 {
+                    sum_squares += value * value;
+                }
             }
         }
+        self.apply_normalization(buffer, frames, channels, sum_squares);
         true
+    }
+
+    /// 上游 `sosProcessBuffer` 尾部的 NEW normalization 段（逐 buffer、带平滑）。
+    fn apply_normalization(
+        &mut self,
+        buffer: &mut [f32],
+        frames: usize,
+        channels: usize,
+        sum_squares: f32,
+    ) {
+        if self.target_rms == 1.0 || channels != 2 {
+            return;
+        }
+        let mut current_rms = (sum_squares / (frames as f32 * 2.0)).sqrt();
+        if current_rms < 1e-6 {
+            current_rms = 1e-6;
+        }
+        let mut target_gain = self.target_rms / current_rms;
+        target_gain = target_gain.clamp(0.01, 1.0);
+        let gain_diff = (target_gain - self.normalization_gain).abs();
+        let mut smoothing = if target_gain > self.normalization_gain {
+            0.0005 + gain_diff * 0.001
+        } else {
+            1.0
+        };
+        smoothing = smoothing.min(0.5);
+        self.normalization_gain += (target_gain - self.normalization_gain) * smoothing;
+        for sample in buffer.iter_mut() {
+            *sample *= self.normalization_gain;
+        }
     }
 
     fn recalc_all(&mut self) {
@@ -515,6 +587,51 @@ mod tests {
         let mut eq = GraphicEq::new(10, 8_000.0);
         assert!(eq.set_band_gain(9, 6.0));
         assert!(!eq.sections[9].on);
+    }
+
+    #[test]
+    fn master_gain_db_scales_linearly() {
+        let mut eq = GraphicEq::new(1, 48_000.0);
+        eq.set_master_gain_db(6.0);
+        let mut buffer = vec![0.1_f32; 4];
+        assert!(eq.process(&mut buffer, 2));
+        // +6 dB = 1.9952624；逐样本必须与参考用同一条 powf 路径。
+        for sample in buffer {
+            assert!((sample - 0.1 * 1.995_262_4).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn balance_db_attenuates_one_channel() {
+        let mut eq = GraphicEq::new(1, 48_000.0);
+        eq.set_balance_db(6.0);
+        let mut buffer = vec![0.5_f32; 4];
+        assert!(eq.process(&mut buffer, 2));
+        // 正值得压左声道：10^(-6/20) ≈ 0.5011872，右声道保持 1.0。
+        assert!((buffer[0] - 0.5 * 0.501_187_2).abs() < 1e-7);
+        assert!((buffer[1] - 0.5).abs() < 1e-7);
+    }
+
+    #[test]
+    fn normalization_pulls_level_toward_target() {
+        let mut eq = GraphicEq::new(1, 48_000.0);
+        eq.set_normalization_db(-12.0);
+        // 上游的平滑因子被钳在 0.5，所以第一个 buffer 只走一半；
+        // 反复喂同样的 buffer 才收玫到目标。
+        let mut buffer = vec![0.5_f32; 4800];
+        assert!(eq.process(&mut buffer, 2));
+        let first = (buffer.iter().map(|v| v * v).sum::<f32>() / 4800.0).sqrt();
+        assert!((first - 0.375_594_3).abs() < 1e-3, "首块 rms = {first}");
+
+        for _ in 0..40 {
+            let mut buffer = vec![0.5_f32; 4800];
+            assert!(eq.process(&mut buffer, 2));
+            let rms = (buffer.iter().map(|v| v * v).sum::<f32>() / 4800.0).sqrt();
+            if (rms - 0.251_188_6).abs() < 1e-3 {
+                return;
+            }
+        }
+        panic!("归一化没有收玫到 -12 dB 目标");
     }
 
     #[test]

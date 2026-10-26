@@ -94,6 +94,24 @@ EQ 是第一个移植完成的模块，`crates/dsp/src/eq.rs` 与 C++ 参考在 
 - 段号是 **1 基**（C API），Rust 侧 0 基，测试驱动里要 +1。
 - 参数解析用 `strcmp` 精确匹配：`--eq` 是 `--eq-band` 的前缀，`starts_with` 会吞参数。
 
+### 增益级（master gain / balance / normalization）
+
+EQ 的处理链不只有双二阶段，`sosProcessBuffer` 尾部还有一级增益与「归一化」：
+
+- `rp_out[k] = out * master_gain * balance_left`（右声道同理），`master_gain = 10^(dB/20)`。
+- `balance_db > 0` 压左声道（`balance_left = 10^(-dB/20)`），`< 0` 压右声道。
+- normalization：只有当 `target_rms != 1.0` 且双声道时才跑。按本 buffer 的 RMS 求
+  `target_gain = target_rms / current_rms`，钳在 `[0.01, 1.0]`（**只衰减，不提升**），
+  再做单极平滑：`target_gain` 更大时 `alpha = 0.0005 + |diff|*0.001`（慢起音），
+  更小时 `alpha = 1.0`（立刻释放），最后 **`alpha` 一律再与 0.5 取小**。
+  所以第一个 buffer 只走一半，需要几个 buffer 才收敛。
+
+这两个细节都容易写错：平滑上限 0.5 会让「一次就到位」的直觉失效；`10^(dB/20)` 必须用
+`f32::powf`（等价 glibc `powf`，与参考逐位一致），用 f64 算再截断会留 1 ULP 残差
+（−142 dBFS，虽然过门限但不再是 bit-exact）。
+
+`cargo xtask stage-eq` 现在覆盖 14 种设置 × 4 种输入 = **56 组**，全部 bit-identical。
+
 参考实现的调试开关（环境变量，默认关）：
 
 - `VOXFICERE_EQ_TRACE=1`：`sosProcessBuffer` 打印每段 `on/b0/b1/a2`。

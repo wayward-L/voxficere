@@ -21,6 +21,12 @@ struct EqCase {
     /// (0 基段号, 频率 Hz, 增益 dB)
     settings: &'static [(usize, f32, f32)],
     q_multiplier: f32,
+    /// 主增益（dB，上游 `GraphicEqSetMasterGain`）
+    master_gain_db: f32,
+    /// 左右平衡（dB，上游 `GraphicEqSetBalance`）
+    balance_db: f32,
+    /// 归一化目标（dB，上游 `GraphicEqSetNormalization`）
+    normalization_db: f32,
 }
 
 const EQ_CASES: &[EqCase] = &[
@@ -29,54 +35,126 @@ const EQ_CASES: &[EqCase] = &[
         bands: 10,
         settings: &[],
         q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
     },
     EqCase {
         name: "boost-1k",
         bands: 10,
         settings: &[(5, 1000.0, 6.0)],
         q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
     },
     EqCase {
         name: "cut-60",
         bands: 10,
         settings: &[(0, 60.0, -12.0)],
         q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
     },
     EqCase {
         name: "multi",
         bands: 10,
         settings: &[(0, 60.0, 6.0), (5, 1000.0, -9.0), (9, 12000.0, 3.0)],
         q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
     },
     EqCase {
         name: "b0-60",
         bands: 10,
         settings: &[(0, 60.0, 6.0)],
         q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
     },
     EqCase {
         name: "b5-cut9",
         bands: 10,
         settings: &[(5, 1000.0, -9.0)],
         q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
     },
     EqCase {
         name: "b9-12k",
         bands: 10,
         settings: &[(9, 12000.0, 3.0)],
         q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
     },
     EqCase {
         name: "q-mult",
         bands: 10,
         settings: &[(5, 1000.0, 6.0)],
         q_multiplier: 1.5,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
+    },
+    EqCase {
+        name: "gain-up6",
+        bands: 10,
+        settings: &[(5, 1000.0, 3.0)],
+        q_multiplier: 1.0,
+        master_gain_db: 6.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
+    },
+    EqCase {
+        name: "gain-dn6",
+        bands: 10,
+        settings: &[(0, 60.0, 4.0)],
+        q_multiplier: 1.0,
+        master_gain_db: -6.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
+    },
+    EqCase {
+        name: "bal-right",
+        bands: 10,
+        settings: &[],
+        q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: 9.0,
+        normalization_db: 0.0,
+    },
+    EqCase {
+        name: "bal-left",
+        bands: 10,
+        settings: &[],
+        q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: -9.0,
+        normalization_db: 0.0,
+    },
+    EqCase {
+        name: "norm-dn6",
+        bands: 10,
+        settings: &[(5, 1000.0, 2.0)],
+        q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        normalization_db: -6.0,
     },
     EqCase {
         name: "bands31",
         bands: 31,
         settings: &[(15, 1000.0, 15.0)],
         q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
     },
 ];
 
@@ -154,7 +232,13 @@ fn run_stage(reference: &Path, input: &Path, output: &Path, case: &EqCase) -> an
         .arg("--bands")
         .arg(case.bands.to_string())
         .arg("--filter-q")
-        .arg(case.q_multiplier.to_string());
+        .arg(case.q_multiplier.to_string())
+        .arg("--master-gain")
+        .arg(case.master_gain_db.to_string())
+        .arg("--balance")
+        .arg(case.balance_db.to_string())
+        .arg("--normalization")
+        .arg(case.normalization_db.to_string());
     for (index, frequency, gain) in case.settings {
         command
             .arg("--eq-band")
@@ -173,6 +257,9 @@ fn run_stage(reference: &Path, input: &Path, output: &Path, case: &EqCase) -> an
 fn run_rust(case: &EqCase, samples: &[f32]) -> anyhow::Result<Vec<f32>> {
     let mut eq = GraphicEq::new(case.bands, RATE as f32);
     eq.set_q_multiplier(case.q_multiplier);
+    eq.set_master_gain_db(case.master_gain_db);
+    eq.set_balance_db(case.balance_db);
+    eq.set_normalization_db(case.normalization_db);
     for (index, frequency, gain) in case.settings {
         ensure!(
             eq.set_band_frequency(*index, *frequency),

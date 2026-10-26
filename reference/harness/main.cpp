@@ -219,6 +219,7 @@ void usage() {
         "  --balance <db>           平衡\n"
         "  --leveling <db>          音量均衡\n"
         "  --filter-q <q>           滤波器 Q 倍数\n"
+        "  --normalization <db>     归一化目标（dB）\n"
         "  --save <path.fac>        把当前设置存成预设（不需要 --in/--out）\n"
         "  --preset-name <name>     配合 --save 的预设名\n"
         "  --stage <name>           只跑单个模块（目前支持 eq）\n"
@@ -232,6 +233,9 @@ int run_stage(const char *stage,
               int bands,
               const std::vector<std::pair<int, std::pair<double, double>>> &eq_bands,
               double filter_q,
+              double master_gain_db,
+              double balance_db,
+              double normalization_db,
               bool out_float) {
     if (in_path == nullptr || out_path == nullptr) {
         usage();
@@ -256,6 +260,9 @@ int run_stage(const char *stage,
         return 1;
     }
     GraphicEqSetFilterQ(eq, static_cast<float>(filter_q));
+    GraphicEqSetMasterGain(eq, static_cast<float>(master_gain_db));
+    GraphicEqSetBalance(eq, static_cast<float>(balance_db));
+    GraphicEqSetNormalization(eq, static_cast<float>(normalization_db));
     for (const auto &entry : eq_bands) {
         /* GraphicEq 的段号是 1 基的（见 GraphicEqSet.cpp 的 i_section_num = i_band_num - 1）。 */
         const int band_number = entry.first + 1;
@@ -333,6 +340,7 @@ int main(int argc, char **argv) {
     double balance = 0.0;
     double leveling = 0.0;
     double filter_q = 1.0;
+    double normalization = 0.0;
     std::vector<std::pair<DfxDsp::Effect, double>> effects;
     std::vector<std::pair<int, std::pair<double, double>>> eq_bands;
 
@@ -351,6 +359,7 @@ int main(int argc, char **argv) {
         else if (starts_with(arg, "--balance")) { balance = std::atof(argv[++i]); }
         else if (starts_with(arg, "--leveling")) { leveling = std::atof(argv[++i]); }
         else if (starts_with(arg, "--filter-q")) { filter_q = std::atof(argv[++i]); }
+        else if (starts_with(arg, "--normalization")) { normalization = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--save") == 0) { save_path = argv[++i]; }
         else if (std::strcmp(arg, "--stage") == 0) { stage = argv[++i]; }
         else if (std::strcmp(arg, "--float") == 0) { out_float = true; }
@@ -388,7 +397,8 @@ int main(int argc, char **argv) {
     }
 
     if (stage != nullptr) {
-        return run_stage(stage, in_path, out_path, bands, eq_bands, filter_q, out_float);
+        return run_stage(stage, in_path, out_path, bands, eq_bands, filter_q, master_gain, balance,
+                         normalization, out_float);
     }
 
     if (save_path != nullptr) {
