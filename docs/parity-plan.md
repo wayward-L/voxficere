@@ -214,3 +214,32 @@ DFX 只注册**一个** DSP 函数（`DFXP_DSP_FUNCTION_NAME = "ply0"`，见
 
 - `VOXFICERE_EQ_TRACE=1`：`sosProcessBuffer` 打印每段 `on/b0/b1/a2`。
 - `VOXFICERE_DFX_TRACE=1`：`DfxDspPrivate::processAudio` 打印输出非零样本数。
+
+### Lex（fidelity 的混响）
+
+`ptechDsp/Lex/Lex32/Lex32.c`（699 行）是 Schroeder/Freeverb 血统的混响：前延迟 →
+一阶带宽低通 → 4 段晶格全通 → 晶格衰减扩散 5 + 4 抽头延迟 → 阻尼 → 晶格 6 + D2 →
+晶格 7 + D3 → 阻尼 → 晶格 8 + D4，最后 `*0.3` 再 `kerWetDry`。所有缓冲区在同一块
+`master` 环形内存里，指针逐段前进、每段单独回绕。
+
+移植要点（每一条都是踩出来的）：
+
+- **延迟长度必须用 double 常量**。上游宏是 `(60.5/1000.0)` 这种 double 表达式，而
+  `r_roomsize = roomsize * sample_rate` 是 float。若 Rust 侧先把常量存成 f32 再乘
+  （`0.0605f32 * 48000 = 2903.99998`）会得到 2903，而上游是 2904（`0.0605 * 48000 =
+  2904.0000000000005`）。一个样本的偏差就让整条网络错位——立体声残差从 `-inf`
+  变成 −24 dBFS，且只有持续信号才看得出来。
+- 晶格 5/7 的「长度」是 float、抽头是 `(int32_t)lat5_dly_len_l` 截断值；非调制
+  分支不读插值后的第二个样本。
+- `lat1`/`lat2` 两段共用 `lat1_coeff`，`lat3`/`lat4` 两段共用 `lat3_coeff`；
+  `lat6`/`lat8` 的系数是 `lat6_coeff`（0.5），不是它们自己的名字。
+- 晶格 5/7 与 D1/D3 里 `next_out` 的读写顺序（先取旧值、再读、最后写）不能重排；
+  `lat4` 和 D2/D4 段按上游注释**不更新** `next_out`。
+- 非立体声（`stereo_in_flag = 0`）在 `dutio.h` 里是 `in1 = in2 = 单声道样本`、
+  输出 `(out1 + out2)` 写回**一个** float。用参考实现对比单声道必须喂 1 声道 WAV
+  （harness 目前按立体声交错传缓冲，参考侧非立体声会改缓冲步进，属 harness 语义
+  差异，因此 `stage-lex` 只对拍立体声；单声道语义由 `lex.rs` 的单元测试守住）。
+- 房间大小改变会重建整块 layout，必须重算 `master` 长度并清零。
+
+`cargo xtask stage-lex` 覆盖 5 种设置（默认/纯干声/小房间 0.5 衰减 0.7/大房间 1.5
+衰减 0.8/明亮带宽 0.9 阻尼 0.1 前延迟 64）× 4 种输入 = **20 组**，全部 bit-identical。

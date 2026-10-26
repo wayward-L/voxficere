@@ -15,6 +15,7 @@ mod e2e;
 mod parity;
 mod stage_aural;
 mod stage_eq;
+mod stage_lex;
 mod stage_maximizer;
 mod stage_wide;
 
@@ -38,6 +39,7 @@ enum Xtask {
     /// EQ 模块级对拍：Rust `GraphicEq` 对 `dfx-ref --stage eq`。
     StageAural,
     StageWide,
+    StageLex,
     StageEq,
     StageMaximizer,
 }
@@ -68,6 +70,7 @@ fn cli() -> ClapCommand {
             ClapCommand::new("stage-aural").about("Aural 模块级对拍：Rust Aural 对 dfx-ref"),
         )
         .subcommand(ClapCommand::new("stage-wide").about("Wide 模块级对拍：Rust Wide 对 dfx-ref"))
+        .subcommand(ClapCommand::new("stage-lex").about("Lex 模块级对拍：Rust Lex 对 dfx-ref"))
         .subcommand(ClapCommand::new("stage-eq").about("EQ 模块级对拍：Rust GraphicEq 对 dfx-ref"))
         .subcommand(
             ClapCommand::new("stage-maximizer")
@@ -86,6 +89,7 @@ fn subcommand_of(name: &str) -> Option<Xtask> {
         "e2e" => Some(Xtask::E2e),
         "stage-aural" => Some(Xtask::StageAural),
         "stage-wide" => Some(Xtask::StageWide),
+        "stage-lex" => Some(Xtask::StageLex),
         "stage-eq" => Some(Xtask::StageEq),
         "stage-maximizer" => Some(Xtask::StageMaximizer),
         _ => None,
@@ -155,6 +159,7 @@ fn main() -> ExitCode {
         Xtask::E2e => e2e::run(&workspace_root()),
         Xtask::StageAural => stage_aural::run(&workspace_root()),
         Xtask::StageWide => stage_wide::run(&workspace_root()),
+        Xtask::StageLex => stage_lex::run(&workspace_root()),
         Xtask::StageEq => stage_eq::run(&workspace_root()),
         Xtask::StageMaximizer => stage_maximizer::run(&workspace_root()),
     };
@@ -387,6 +392,7 @@ fn ci() -> anyhow::Result<()> {
         parity::run(&root, false)?;
         stage_aural::run(&root)?;
         stage_wide::run(&root)?;
+        stage_lex::run(&root)?;
         stage_eq::run(&root)?;
         stage_maximizer::run(&root)?;
     }

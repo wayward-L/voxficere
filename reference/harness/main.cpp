@@ -20,11 +20,28 @@ extern "C" {
 #include "c_dsps.h"
 #include "c_max.h"
 #include "c_aural.h"
+#include "c_lex.h"
 #include "c_wid.h"
 #include "comSftwr.h"
 }
 
 namespace {
+
+/* Lex 混响的可调参数。负值表示保留上游默认值。 */
+struct LexOptions {
+    double roomsize = -1.0;
+    double decay = -1.0;
+    double lat1 = -1.0;
+    double lat3 = -1.0;
+    double lat5 = -1.0;
+    double lat6 = -1.0;
+    double bandwidth = -1.0;
+    double damping = -1.0;
+    int pre_delay = -1;
+    double wet = 1.0;
+    double dry = 0.0;
+    int stereo = 1;
+};
 
 /* 单个模块的离线处理：直接调该模块的公开 API，绕开整条 DFX 链。
  * 这样 Rust 侧移植可以对拍同一模块，而不受其它模块影响。 */
@@ -40,7 +57,8 @@ int run_stage(const char *stage,
               int wide_bypass,
               int bands,
               const std::vector<std::pair<int, std::pair<double, double>>> &eq_bands,
-              double filter_q);
+              double filter_q,
+              const LexOptions &lexo);
 
 struct Wav {
     uint32_t sample_rate = 0;
@@ -236,7 +254,7 @@ void usage() {
         "  --normalization <db>     归一化目标（dB）\n"
         "  --save <path.fac>        把当前设置存成预设（不需要 --in/--out）\n"
         "  --preset-name <name>     配合 --save 的预设名\n"
-        "  --stage <name>           只跑单个模块（目前支持 eq）\n"
+        "  --stage <name>           只跑单个模块（eq/maximizer/aural/wide/lex）\n"
         "  --float                  模块输出写成 32 位浮点 WAV（对拍用，避免 16 位量化）\n");
 }
 
@@ -261,13 +279,15 @@ int run_stage(const char *stage,
               double target_level,
               double maxi_wet,
               double maxi_dry,
+              const LexOptions &lexo,
               bool out_float) {
     if (in_path == nullptr || out_path == nullptr) {
         usage();
         return 2;
     }
     if (std::strcmp(stage, "eq") != 0 && std::strcmp(stage, "maximizer") != 0 &&
-        std::strcmp(stage, "aural") != 0 && std::strcmp(stage, "wide") != 0) {
+        std::strcmp(stage, "aural") != 0 && std::strcmp(stage, "wide") != 0 &&
+        std::strcmp(stage, "lex") != 0) {
         std::fprintf(stderr, "未知模块: %s（目前有 eq、maximizer、aural、wide）\n", stage);
         return 2;
     }
@@ -378,6 +398,80 @@ int run_stage(const char *stage,
             return 1;
         }
         std::printf("dfx-ref: stage=wide frames=%zu\n", frames);
+        return 0;
+    }
+
+    if (std::strcmp(stage, "lex") == 0) {
+        std::vector<unsigned char> params(sizeof(struct dspLexStructType) + 64, 0);
+        std::vector<float> memory(DSPS_SOFT_MEM_LEX_LENGTH, 0.0f);
+        struct dspLexStructType *s = reinterpret_cast<struct dspLexStructType *>(params.data());
+        const float rate = static_cast<float>(wav.sample_rate);
+        if (dspsLexReverbInit(reinterpret_cast<float *>(s), memory.data(), DSPS_SOFT_MEM_LEX_LENGTH,
+                              nullptr, DSPS_INIT_PARAMS | DSPS_INIT_MEMORY, rate) != OKAY) {
+            std::fprintf(stderr, "dfx-ref: dspsLexReverbInit 失败\n");
+            return 1;
+        }
+        if (lexo.roomsize >= 0.0) { s->roomsize = static_cast<float>(lexo.roomsize); }
+        if (lexo.decay >= 0.0) { s->decay = static_cast<float>(lexo.decay); }
+        if (lexo.lat1 >= 0.0) { s->lat1_coeff = static_cast<float>(lexo.lat1); }
+        if (lexo.lat3 >= 0.0) { s->lat3_coeff = static_cast<float>(lexo.lat3); }
+        if (lexo.lat5 >= 0.0) { s->lat5_coeff = static_cast<float>(lexo.lat5); }
+        if (lexo.lat6 >= 0.0) { s->lat6_coeff = static_cast<float>(lexo.lat6); }
+        if (lexo.bandwidth >= 0.0) {
+            s->bandwidth = static_cast<float>(lexo.bandwidth);
+            s->one_minus_bandwidth = 1.0f - s->bandwidth;
+        }
+        if (lexo.damping >= 0.0) {
+            s->damping = static_cast<float>(lexo.damping);
+            s->one_minus_damping = 1.0f - s->damping;
+        }
+        if (lexo.pre_delay > 0) { s->pre_delay = static_cast<uint32_t>(lexo.pre_delay); }
+        s->stereo_in_flag = lexo.stereo;
+        s->wet_gain = static_cast<float>(lexo.wet);
+        s->dry_gain = static_cast<float>(lexo.dry);
+        // 房间大小决定缓冲布局，改完必须重算指针（不清内存）。
+        if (dspsLexReverbInit(reinterpret_cast<float *>(s), memory.data(), DSPS_SOFT_MEM_LEX_LENGTH,
+                              nullptr, DSPS_RE_INIT_MEMORY, rate) != OKAY) {
+            std::fprintf(stderr, "dfx-ref: dspsLexReverbInit(RE_INIT) 失败\n");
+            return 1;
+        }
+
+        const size_t frames = wav.samples.size() / wav.channels;
+        std::vector<float> data(frames * wav.channels);
+        for (size_t i = 0; i < data.size(); ++i) {
+            data[i] = static_cast<float>(wav.samples[i]) * (1.0f / 32768.0f);
+        }
+        const int window = 256;
+        for (size_t offset = 0; offset < frames; offset += window) {
+            const int count = static_cast<int>(std::min<size_t>(window, frames - offset));
+            dspsLexReverbProcess32(reinterpret_cast<int32_t *>(data.data() + offset * wav.channels),
+                                   count, reinterpret_cast<float *>(s), memory.data(), nullptr,
+                                   nullptr, COM_32_BIT_FLOAT_SAMPLES);
+        }
+        if (out_float) {
+            for (size_t i = 0; i < data.size(); ++i) {
+                if (!(data[i] == data[i])) { data[i] = 0.0f; }
+            }
+            if (!save_wav_float(out_path, data, wav.sample_rate, wav.channels, &error)) {
+                std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+                return 1;
+            }
+            std::printf("dfx-ref: stage=lex frames=%zu roomsize=%.9f decay=%.9f master=%u\n",
+                        frames, s->roomsize, s->decay, s->MasterLen);
+            return 0;
+        }
+        for (size_t i = 0; i < data.size(); ++i) {
+            float value = data[i];
+            if (!(value == value)) { value = 0.0f; }
+            if (value > 1.0f) { value = 1.0f; }
+            if (value < -1.0f) { value = -1.0f; }
+            wav.samples[i] = static_cast<int16_t>(std::lround(value * 32767.0f));
+        }
+        if (!save_wav(out_path, wav, &error)) {
+            std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+            return 1;
+        }
+        std::printf("dfx-ref: stage=lex frames=%zu\n", frames);
         return 0;
     }
 
@@ -511,6 +605,7 @@ int main(int argc, char **argv) {
     const char *preset_path = nullptr;
     const char *save_path = nullptr;
     const char *stage = nullptr;
+    LexOptions lexo;
     bool out_float = false;
     const char *preset_name = "parity";
     int rate = 0;
@@ -555,6 +650,18 @@ int main(int argc, char **argv) {
         else if (std::strcmp(arg, "--save") == 0) { save_path = argv[++i]; }
         else if (std::strcmp(arg, "--stage") == 0) { stage = argv[++i]; }
         else if (std::strcmp(arg, "--float") == 0) { out_float = true; }
+        else if (std::strcmp(arg, "--lex-roomsize") == 0) { lexo.roomsize = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--lex-decay") == 0) { lexo.decay = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--lex-lat1") == 0) { lexo.lat1 = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--lex-lat3") == 0) { lexo.lat3 = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--lex-lat5") == 0) { lexo.lat5 = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--lex-lat6") == 0) { lexo.lat6 = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--lex-bandwidth") == 0) { lexo.bandwidth = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--lex-damping") == 0) { lexo.damping = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--lex-pre-delay") == 0) { lexo.pre_delay = std::atoi(argv[++i]); }
+        else if (std::strcmp(arg, "--lex-wet") == 0) { lexo.wet = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--lex-dry") == 0) { lexo.dry = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--lex-mono") == 0) { lexo.stereo = 0; }
         else if (std::strcmp(arg, "--target-level") == 0) { target_level = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--maxi-wet") == 0) { maxi_wet = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--maxi-dry") == 0) { maxi_dry = std::atof(argv[++i]); }
@@ -602,7 +709,7 @@ int main(int argc, char **argv) {
         return run_stage(stage, in_path, out_path, aural_drive, aural_odd, aural_even, aural_wet,
                          aural_dry, wide_intensity, wide_bypass, bands, eq_bands, filter_q,
                          master_gain, balance, normalization, leveling, target_level, maxi_wet,
-                         maxi_dry, out_float);
+                         maxi_dry, lexo, out_float);
     }
 
     if (save_path != nullptr) {

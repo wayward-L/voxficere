@@ -11,12 +11,14 @@
 pub mod aural;
 pub mod eq;
 pub mod leveling;
+pub mod lex;
 pub mod maximizer;
 pub mod wide;
 
 pub use aural::Aural;
 pub use eq::GraphicEq;
 pub use leveling::VolumeLeveling;
+pub use lex::Lex;
 pub use maximizer::Maximizer;
 pub use wide::Wide;
 
