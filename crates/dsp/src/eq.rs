@@ -8,6 +8,8 @@
 //! 对拍口径见 `docs/parity-plan.md`：本模块目前是浮点等价实现，
 //! 判据是模块级残差 ≤ −120 dBFS。
 
+use crate::leveling::VolumeLeveling;
+
 /// 上游 `SOS_FLOAT_BIAS`：防止转置直接 II 型的极小值反下溢。
 const FLOAT_BIAS: f32 = 1.0e-30;
 /// 上游 `SPN`：判定 `A*A - F*F` 是否可忽略。
@@ -60,6 +62,10 @@ const BAND_TABLES: &[(usize, &[f32])] = &[
 /// 固定段数对应的 `(min_band_freq, max_band_freq)`（决定 Q）。
 ///
 /// 与上游一致：5/10/15/20 段的上限是 16 kHz，只有 31 段到 20 kHz。
+fn clamp_f32(value: f32, min_value: f32, max_value: f32) -> f32 {
+    value.max(min_value).min(max_value)
+}
+
 /// `10^(db/20)`：上游是 `powf`，这里用 double 算再落回 f32，保证与参考逐位一致。
 fn linear_from_db(db: f32) -> f32 {
     if !db.is_finite() {
@@ -105,6 +111,7 @@ pub struct GraphicEq {
     /// 归一化增益的平滑状态（上游 `normalization_gain`，初值 1.0）。
     normalization_gain: f32,
     q_multiplier: f32,
+    leveling: VolumeLeveling,
 }
 
 impl GraphicEq {
@@ -128,6 +135,7 @@ impl GraphicEq {
             target_rms: 1.0,
             normalization_gain: 1.0,
             q_multiplier: 1.0,
+            leveling: VolumeLeveling::new(),
         };
         let (min_hz, max_hz) = band_limits(num_bands);
         eq.reset_frequencies(min_hz, max_hz);
@@ -183,6 +191,15 @@ impl GraphicEq {
     /// 设置归一化目标（dB，上游 `GraphicEqSetNormalization`）：按 buffer RMS 把电平拉向目标。
     pub fn set_normalization_db(&mut self, gain_db: f32) {
         self.target_rms = linear_from_db(gain_db);
+    }
+
+    /// 设置音量均衡（0–4 的控制量，上游 `GraphicEqSetVolumeLeveling`）。0 = 关闭。
+    pub fn set_volume_leveling(&mut self, control_value: f32) {
+        const MAX_CONTROL: f32 = 4.0;
+        const MAX_TARGET_RMS: f32 = 0.5;
+        let control = clamp_f32(control_value, 0.0, MAX_CONTROL);
+        self.leveling
+            .set_target_rms((control / MAX_CONTROL) * MAX_TARGET_RMS);
     }
 
     /// 设置左右平衡（线性倍数）。
@@ -304,6 +321,8 @@ impl GraphicEq {
             }
         }
         self.apply_normalization(buffer, frames, channels, sum_squares);
+        self.leveling
+            .process(buffer, frames, channels, self.sample_rate);
         true
     }
 

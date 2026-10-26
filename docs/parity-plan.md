@@ -110,7 +110,32 @@ EQ 的处理链不只有双二阶段，`sosProcessBuffer` 尾部还有一级增�
 `f32::powf`（等价 glibc `powf`，与参考逐位一致），用 f64 算再截断会留 1 ULP 残差
 （−142 dBFS，虽然过门限但不再是 bit-exact）。
 
-`cargo xtask stage-eq` 现在覆盖 14 种设置 × 4 种输入 = **56 组**，全部 bit-identical。
+`cargo xtask stage-eq` 现在覆盖 17 种设置 × 4 种输入 + 3 个 20 秒长用例 = **71 组**，
+全部 bit-identical。
+
+### 音量均衡（volume leveling）
+
+上游 `applyVolumeLeveling()` 是一套自适应 AGC，不是压限器。移植时最容易先入为主的两点：
+
+- **它只抬不压**：`desired_gain` 的下限恒为 `max(quiet_gain_floor, 1.0)`，安静素材被抬高，
+  响素材不会因为"太响"被压下去——只有峰值超过 `effective_ceiling` 时才按
+  `ceiling / peak` 收一刀，而 `ceiling ≤ 1.0`。所以拿响素材测"增益应小于 1"会永远失败。
+- **安静提升要等 10 秒**：`quiet_activation_score` 由「连续安静时长 - 10 s」再除以 2 s 斜坡
+  得到，1 秒的测试音永远走不到 boost 分支。为此对拍单独喂一段 20 秒、0.02 幅度的 440 Hz
+  弱信号（`render_quiet_long()`）。
+
+其余结构（按 `SosProcess.cpp` 顺序照抄）：侧链 120 Hz 一阶高通算 RMS/峰值；三段一阶低通
+（180/1200/4500 Hz）算 low/body/presence/air 能量并折算 `tonality_db`（±7 dB → −1..1 的
+闷/亮分数，平滑 0.08）；headroom 分数（+1 顶到 ceiling，−1 余量充足）调制
+`effective_target_rms` 与 `effective_ceiling`；6 点功率滑动平均 + 梯度预测（±0.15 钳位、
+方向反或幅度不足 0.35 倍则判预测失败、退回平均值）；起音 `0.10`、释放按 gap 阈值在
+`0.02/0.05` 间选并对闷/亮做 0.55–1.20 的缩放；单 buffer 跌幅不小于
+`0.8912509381337456`（10^(−1 dB/20)）；输出逐样本线性插值增益、按 `effective_ceiling` 硬钳；
+1 秒峰值桶滚成 30 秒窗口，用于「安静但有峰值」时缓慢抬高 `quiet_gain_floor`；
+`headroom_score` 的时间常数 60 秒、alpha 钳在 0.0005–0.05。
+
+`GraphicEqSetVolumeLeveling(db)` 的映射：`control = clamp(db, 0, 4)`，
+`target_rms = control / 4 * 0.5`（`kVolumeLevelingMaxControlValue` / `MaxTargetRms`）。
 
 参考实现的调试开关（环境变量，默认关）：
 

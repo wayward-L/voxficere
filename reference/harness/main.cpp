@@ -236,6 +236,7 @@ int run_stage(const char *stage,
               double master_gain_db,
               double balance_db,
               double normalization_db,
+              double leveling,
               bool out_float) {
     if (in_path == nullptr || out_path == nullptr) {
         usage();
@@ -263,6 +264,7 @@ int run_stage(const char *stage,
     GraphicEqSetMasterGain(eq, static_cast<float>(master_gain_db));
     GraphicEqSetBalance(eq, static_cast<float>(balance_db));
     GraphicEqSetNormalization(eq, static_cast<float>(normalization_db));
+    GraphicEqSetVolumeLeveling(eq, static_cast<float>(leveling));
     for (const auto &entry : eq_bands) {
         /* GraphicEq 的段号是 1 基的（见 GraphicEqSet.cpp 的 i_section_num = i_band_num - 1）。 */
         const int band_number = entry.first + 1;
@@ -398,7 +400,7 @@ int main(int argc, char **argv) {
 
     if (stage != nullptr) {
         return run_stage(stage, in_path, out_path, bands, eq_bands, filter_q, master_gain, balance,
-                         normalization, out_float);
+                         normalization, leveling, out_float);
     }
 
     if (save_path != nullptr) {

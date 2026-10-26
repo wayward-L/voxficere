@@ -27,6 +27,8 @@ struct EqCase {
     balance_db: f32,
     /// 归一化目标（dB，上游 `GraphicEqSetNormalization`）
     normalization_db: f32,
+    /// 音量均衡控制量（0–4，上游 `GraphicEqSetVolumeLeveling`），0 = 关闭
+    leveling: f32,
 }
 
 const EQ_CASES: &[EqCase] = &[
@@ -38,6 +40,7 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: 0.0,
         balance_db: 0.0,
         normalization_db: 0.0,
+        leveling: 0.0,
     },
     EqCase {
         name: "boost-1k",
@@ -47,6 +50,7 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: 0.0,
         balance_db: 0.0,
         normalization_db: 0.0,
+        leveling: 0.0,
     },
     EqCase {
         name: "cut-60",
@@ -56,6 +60,7 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: 0.0,
         balance_db: 0.0,
         normalization_db: 0.0,
+        leveling: 0.0,
     },
     EqCase {
         name: "multi",
@@ -65,6 +70,7 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: 0.0,
         balance_db: 0.0,
         normalization_db: 0.0,
+        leveling: 0.0,
     },
     EqCase {
         name: "b0-60",
@@ -74,6 +80,7 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: 0.0,
         balance_db: 0.0,
         normalization_db: 0.0,
+        leveling: 0.0,
     },
     EqCase {
         name: "b5-cut9",
@@ -83,6 +90,7 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: 0.0,
         balance_db: 0.0,
         normalization_db: 0.0,
+        leveling: 0.0,
     },
     EqCase {
         name: "b9-12k",
@@ -92,6 +100,7 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: 0.0,
         balance_db: 0.0,
         normalization_db: 0.0,
+        leveling: 0.0,
     },
     EqCase {
         name: "q-mult",
@@ -101,6 +110,7 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: 0.0,
         balance_db: 0.0,
         normalization_db: 0.0,
+        leveling: 0.0,
     },
     EqCase {
         name: "gain-up6",
@@ -110,6 +120,7 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: 6.0,
         balance_db: 0.0,
         normalization_db: 0.0,
+        leveling: 0.0,
     },
     EqCase {
         name: "gain-dn6",
@@ -119,6 +130,7 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: -6.0,
         balance_db: 0.0,
         normalization_db: 0.0,
+        leveling: 0.0,
     },
     EqCase {
         name: "bal-right",
@@ -128,6 +140,7 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: 0.0,
         balance_db: 9.0,
         normalization_db: 0.0,
+        leveling: 0.0,
     },
     EqCase {
         name: "bal-left",
@@ -137,6 +150,7 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: 0.0,
         balance_db: -9.0,
         normalization_db: 0.0,
+        leveling: 0.0,
     },
     EqCase {
         name: "norm-dn6",
@@ -146,6 +160,7 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: 0.0,
         balance_db: 0.0,
         normalization_db: -6.0,
+        leveling: 0.0,
     },
     EqCase {
         name: "bands31",
@@ -155,6 +170,37 @@ const EQ_CASES: &[EqCase] = &[
         master_gain_db: 0.0,
         balance_db: 0.0,
         normalization_db: 0.0,
+        leveling: 0.0,
+    },
+    EqCase {
+        name: "level2",
+        bands: 10,
+        settings: &[],
+        q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
+        leveling: 2.0,
+    },
+    EqCase {
+        name: "level4",
+        bands: 10,
+        settings: &[],
+        q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
+        leveling: 4.0,
+    },
+    EqCase {
+        name: "level4-boost",
+        bands: 10,
+        settings: &[(5, 1000.0, 6.0)],
+        q_multiplier: 1.0,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        normalization_db: 0.0,
+        leveling: 4.0,
     },
 ];
 
@@ -204,10 +250,45 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
         }
     }
 
+    // 音量均衡的「安静提升」要连续 10 秒安静 + 2 秒斜坡才启动，
+    // 1 秒的输入永远走不到那条路径，单独喂一段 20 秒的弱信号。
+    let long_input = work.join("in-quiet-20s.wav");
+    write_wav(&long_input, &render_quiet_long(), RATE, CHANNELS)?;
+    let long_samples = read_wav(&long_input)?;
+    for case in EQ_CASES.iter().filter(|case| case.leveling > 0.0) {
+        let expected = work.join(format!("ref-{}__quiet-20s.wav", case.name));
+        run_stage(&reference, &long_input, &expected, case)?;
+        let reference_out = read_wav(&expected)?;
+        let rust_out = run_rust(case, &long_samples)?;
+
+        ensure!(
+            reference_out.len() == rust_out.len(),
+            "{} / quiet-20s：长度不一致（参考 {}，Rust {}）",
+            case.name,
+            reference_out.len(),
+            rust_out.len()
+        );
+
+        let (rms_diff, max_diff) = difference(&reference_out, &rust_out);
+        let residual_db = residual(rms_diff, &reference_out);
+        worst = worst.max(residual_db);
+        println!(
+            "stage-eq: {:<12} {:<9} peak_diff={max_diff:.3e} residual={residual_db:.1} dBFS",
+            case.name, "quiet-20s"
+        );
+        if residual_db > MAX_RESIDUAL_DB {
+            failures.push(format!(
+                "{}/quiet-20s residual {residual_db:.1} dBFS",
+                case.name
+            ));
+        }
+    }
+
     if failures.is_empty() {
         println!(
             "stage-eq: 全部 {} 个用例残差 ≤ {MAX_RESIDUAL_DB} dBFS",
             EQ_CASES.len() * INPUTS.len()
+                + EQ_CASES.iter().filter(|case| case.leveling > 0.0).count()
         );
         Ok(())
     } else {
@@ -217,6 +298,22 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
             failures.join("\n")
         );
     }
+}
+
+/// 20 秒、0.02 幅度、440 Hz：足够安静（RMS < 0.035）但仍有可听峰值，
+/// 用来触发音量均衡的 quiet boost 分支。
+fn render_quiet_long() -> Vec<f32> {
+    let frames = RATE as usize * 20;
+    let mut data = Vec::with_capacity(frames * usize::from(CHANNELS));
+    for frame in 0..frames {
+        let t = frame as f64 / f64::from(RATE);
+        let sample = 0.02 * (std::f64::consts::TAU * 440.0 * t).sin();
+        for _ in 0..CHANNELS {
+            #[allow(clippy::cast_possible_truncation)]
+            data.push(sample as f32);
+        }
+    }
+    data
 }
 
 fn run_stage(reference: &Path, input: &Path, output: &Path, case: &EqCase) -> anyhow::Result<()> {
@@ -238,7 +335,9 @@ fn run_stage(reference: &Path, input: &Path, output: &Path, case: &EqCase) -> an
         .arg("--balance")
         .arg(case.balance_db.to_string())
         .arg("--normalization")
-        .arg(case.normalization_db.to_string());
+        .arg(case.normalization_db.to_string())
+        .arg("--leveling")
+        .arg(case.leveling.to_string());
     for (index, frequency, gain) in case.settings {
         command
             .arg("--eq-band")
@@ -260,6 +359,7 @@ fn run_rust(case: &EqCase, samples: &[f32]) -> anyhow::Result<Vec<f32>> {
     eq.set_master_gain_db(case.master_gain_db);
     eq.set_balance_db(case.balance_db);
     eq.set_normalization_db(case.normalization_db);
+    eq.set_volume_leveling(case.leveling);
     for (index, frequency, gain) in case.settings {
         ensure!(
             eq.set_band_frequency(*index, *frequency),
