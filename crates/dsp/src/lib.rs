@@ -10,9 +10,11 @@
 
 pub mod eq;
 pub mod leveling;
+pub mod maximizer;
 
 pub use eq::GraphicEq;
 pub use leveling::VolumeLeveling;
+pub use maximizer::Maximizer;
 
 /// planar（声道优先）音频块视图。
 ///

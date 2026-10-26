@@ -16,6 +16,11 @@
 
 #include "DfxDsp.h"
 #include "GraphicEq.h"
+extern "C" {
+#include "c_dsps.h"
+#include "c_max.h"
+#include "comSftwr.h"
+}
 
 namespace {
 
@@ -237,13 +242,16 @@ int run_stage(const char *stage,
               double balance_db,
               double normalization_db,
               double leveling,
+              double target_level,
+              double maxi_wet,
+              double maxi_dry,
               bool out_float) {
     if (in_path == nullptr || out_path == nullptr) {
         usage();
         return 2;
     }
-    if (std::strcmp(stage, "eq") != 0) {
-        std::fprintf(stderr, "未知模块: %s（目前只有 eq）\n", stage);
+    if (std::strcmp(stage, "eq") != 0 && std::strcmp(stage, "maximizer") != 0) {
+        std::fprintf(stderr, "未知模块: %s（目前有 eq、maximizer）\n", stage);
         return 2;
     }
 
@@ -252,6 +260,59 @@ int run_stage(const char *stage,
     if (!load_wav(in_path, &wav, &error)) {
         std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
         return 1;
+    }
+
+    if (std::strcmp(stage, "maximizer") == 0) {
+        std::vector<unsigned char> params(sizeof(struct dspMaxiStructType) + 256, 0);
+        struct dspMaxiStructType *s = reinterpret_cast<struct dspMaxiStructType *>(params.data());
+        if (dspsMaximizerInit(reinterpret_cast<float *>(s), nullptr, 0, nullptr,
+                              DSPS_INIT_PARAMS | DSPS_INIT_MEMORY,
+                              static_cast<float>(wav.sample_rate)) != OKAY) {
+            std::fprintf(stderr, "dfx-ref: dspsMaximizerInit 失败\n");
+            return 1;
+        }
+        s->stereo_in_flag = 1;
+        s->wet_gain = static_cast<float>(maxi_wet);
+        s->dry_gain = static_cast<float>(maxi_dry);
+        s->master_gain = 1.0f;
+        if (target_level > 0.0) {
+            s->target_level = static_cast<float>(target_level);
+        }
+
+        const size_t frames = wav.samples.size() / wav.channels;
+        std::vector<float> data(frames * wav.channels);
+        for (size_t i = 0; i < data.size(); ++i) {
+            data[i] = static_cast<float>(wav.samples[i]) * (1.0f / 32768.0f);
+        }
+        const int window = 256;
+        for (size_t offset = 0; offset < frames; offset += window) {
+            const int count = static_cast<int>(std::min<size_t>(window, frames - offset));
+            dspsMaximizerProcess32(reinterpret_cast<int32_t *>(data.data() + offset * wav.channels), count,
+                                   reinterpret_cast<float *>(s), nullptr, nullptr, nullptr,
+                                   COM_32_BIT_FLOAT_SAMPLES);
+        }
+
+        if (out_float) {
+            if (!save_wav_float(out_path, data, wav.sample_rate, wav.channels, &error)) {
+                std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+                return 1;
+            }
+            std::printf("dfx-ref: stage=maximizer target=%.4f frames=%zu level=%.9f gain_boost=%.9f env_l=%.9f\n", s->target_level, frames, s->level, s->gain_boost, s->env_l);
+            return 0;
+        }
+        for (size_t i = 0; i < data.size(); ++i) {
+            float value = data[i];
+            if (!(value == value)) { value = 0.0f; }
+            if (value > 1.0f) { value = 1.0f; }
+            if (value < -1.0f) { value = -1.0f; }
+            wav.samples[i] = static_cast<int16_t>(std::lround(value * 32767.0f));
+        }
+        if (!save_wav(out_path, wav, &error)) {
+            std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+            return 1;
+        }
+        std::printf("dfx-ref: stage=maximizer target=%.4f frames=%zu\n", s->target_level, frames);
+        return 0;
     }
 
     const int num_bands = bands > 0 ? bands : 10;
@@ -341,6 +402,9 @@ int main(int argc, char **argv) {
     double master_gain = 0.0;
     double balance = 0.0;
     double leveling = 0.0;
+    double target_level = 0.0;
+    double maxi_wet = 1.0;
+    double maxi_dry = 0.0;
     double filter_q = 1.0;
     double normalization = 0.0;
     std::vector<std::pair<DfxDsp::Effect, double>> effects;
@@ -365,6 +429,9 @@ int main(int argc, char **argv) {
         else if (std::strcmp(arg, "--save") == 0) { save_path = argv[++i]; }
         else if (std::strcmp(arg, "--stage") == 0) { stage = argv[++i]; }
         else if (std::strcmp(arg, "--float") == 0) { out_float = true; }
+        else if (std::strcmp(arg, "--target-level") == 0) { target_level = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--maxi-wet") == 0) { maxi_wet = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--maxi-dry") == 0) { maxi_dry = std::atof(argv[++i]); }
         else if (starts_with(arg, "--effect")) {
             std::string spec = argv[++i];
             size_t eq = spec.find('=');
@@ -400,7 +467,7 @@ int main(int argc, char **argv) {
 
     if (stage != nullptr) {
         return run_stage(stage, in_path, out_path, bands, eq_bands, filter_q, master_gain, balance,
-                         normalization, leveling, out_float);
+                         normalization, leveling, target_level, maxi_wet, maxi_dry, out_float);
     }
 
     if (save_path != nullptr) {

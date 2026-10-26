@@ -137,6 +137,28 @@ EQ 的处理链不只有双二阶段，`sosProcessBuffer` 尾部还有一级增�
 `GraphicEqSetVolumeLeveling(db)` 的映射：`control = clamp(db, 0, 4)`，
 `target_rms = control / 4 * 0.5`（`kVolumeLevelingMaxControlValue` / `MaxTargetRms`）。
 
+### Maximizer
+
+上游 `Maxi32.c` 是**自适应限幅器**：`level` 用单极点低通估输入功率，`sqrt(level)*gain_boost`
+超过 `target_level` 就把 boost 收到 `target_level/sqrt_level`（下限 1.06），再把信号乘
+`gain_boost * max_output` 写进 33 样本环形延迟，读出的旧样本按包络 `env` 归一化后送出。
+
+移植时踩到的三个坑：
+
+- **`level`/`a0`/`filt_gain` 在上游是 `double`，其余状态是 `float`**（`c_max.h` 里那段注释
+  写着「Trying double versions to see if normalization problem goes away」）。按 float 写会
+  在数万样本后整体漂移，残差只到 −102 dBFS。
+- **系数要先落 float 再升回 double**：上游写 `s->a0 = (realtype)d_tmp;`（`realtype` =
+  float），即 double 字段里装的是 float 量化的值。直接存 double 的 `d_tmp` 会让 a0 差
+  1 ULP（0.99998691 vs 0.99998689），累积 48000 样本后电平估计差 5e-4，残差反而掉到
+  −78 dBFS。这一条是本次花了最久的地方。
+- **`max_abs` 只在包络更新里更新**，不在写延迟的路径上；斜坡模式（`ramp_count != 0`）与
+  稳态模式（`env = env*release_time_beta + 1e-24`）的分支顺序必须照抄——先抬
+  `env = max(env, |dly_out|)`，再判断新峰值，最后 `env += delta`。
+
+`cargo xtask stage-maximizer` 覆盖 4 种设置（默认/target 0.5/target 0.2/wet-dry 0.5）
+× 6 种输入（440 Hz、80 Hz、积分响正弦、极弱正弦、多音、噪声）= **24 组**，全部 bit-identical。
+
 参考实现的调试开关（环境变量，默认关）：
 
 - `VOXFICERE_EQ_TRACE=1`：`sosProcessBuffer` 打印每段 `on/b0/b1/a2`。

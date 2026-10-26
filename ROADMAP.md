@@ -26,8 +26,7 @@
 
 ### M2 — DSP
 
-进度：EQ 已移植并 bit-exact，含主增益/平衡/归一化增益级与音量均衡（`cargo xtask stage-eq`，71 组，含 20 秒安静素材，−120 dBFS 门限已进 CI）；下一步按
-`docs/parity-plan.md` 顺序移植 Maximizer/Dly8 → Aural/Wide/Lex → Play → 频谱。 移植
+进度：EQ 已移植并 bit-exact，含主增益/平衡/归一化增益级与音量均衡（`cargo xtask stage-eq`，71 组，含 20 秒安静素材）；Maximizer 已移植并 bit-exact（`cargo xtask stage-maximizer`，24 组，覆盖限幅与 wet/dry）；两者都进了 CI。下一步按 `docs/parity-plan.md` 顺序移植 Dly8 → Aural/Wide/Lex → Play → 频谱。
 
 `reference/` 下把上游 `dsp/` 编成离线参考 CLI（`dfx-ref`），再逐模块移植到
 `crates/dsp`；`cargo xtask parity` 做模块级对拍。

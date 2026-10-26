@@ -14,6 +14,7 @@ use serde_json::Value;
 mod e2e;
 mod parity;
 mod stage_eq;
+mod stage_maximizer;
 
 /// 子命令名。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,7 @@ enum Xtask {
     E2e,
     /// EQ 模块级对拍：Rust `GraphicEq` 对 `dfx-ref --stage eq`。
     StageEq,
+    StageMaximizer,
 }
 
 fn cli() -> ClapCommand {
@@ -59,6 +61,10 @@ fn cli() -> ClapCommand {
         )
         .subcommand(ClapCommand::new("e2e").about("私有 PipeWire 实例里的端到端音频测试"))
         .subcommand(ClapCommand::new("stage-eq").about("EQ 模块级对拍：Rust GraphicEq 对 dfx-ref"))
+        .subcommand(
+            ClapCommand::new("stage-maximizer")
+                .about("Maximizer 模块级对拍：Rust Maximizer 对 dfx-ref"),
+        )
 }
 
 fn subcommand_of(name: &str) -> Option<Xtask> {
@@ -71,6 +77,7 @@ fn subcommand_of(name: &str) -> Option<Xtask> {
         "parity" => Some(Xtask::Parity),
         "e2e" => Some(Xtask::E2e),
         "stage-eq" => Some(Xtask::StageEq),
+        "stage-maximizer" => Some(Xtask::StageMaximizer),
         _ => None,
     }
 }
@@ -137,6 +144,7 @@ fn main() -> ExitCode {
         }
         Xtask::E2e => e2e::run(&workspace_root()),
         Xtask::StageEq => stage_eq::run(&workspace_root()),
+        Xtask::StageMaximizer => stage_maximizer::run(&workspace_root()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -366,6 +374,7 @@ fn ci() -> anyhow::Result<()> {
     } else {
         parity::run(&root, false)?;
         stage_eq::run(&root)?;
+        stage_maximizer::run(&root)?;
     }
     e2e::run(&root)?;
     layers()?;
