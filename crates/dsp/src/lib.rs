@@ -9,24 +9,30 @@
 //! 零日志；内部统一 f32 流水（上游 int16 定点只作为对拍参考）。
 
 pub mod aural;
+pub mod command;
 pub mod dly8;
+pub mod effects;
 pub mod eq;
 pub mod leveling;
 pub mod lex;
 pub mod mapping;
 pub mod maximizer;
 pub mod play;
+pub mod processor;
 pub mod spectrum;
 pub mod wide;
 
 pub use aural::Aural;
+pub use command::{CommandQueue, DspCommand};
 pub use dly8::{Dly8, LINE_LEN, MAX_DELAY, NUM_ELEMENTS};
+pub use effects::{AppliedEffects, EffectSwitches, EffectValues, Effects, MusicMode};
 pub use eq::GraphicEq;
 pub use leveling::VolumeLeveling;
 pub use lex::Lex;
 pub use mapping::{EffectQuantizers, MidiTable, ui_to_midi};
 pub use maximizer::Maximizer;
 pub use play::{BassCoefficients, Play};
+pub use processor::Processor;
 pub use spectrum::{MAX_BAND_BUFFER_LEN, NUM_BANDS, Spectrum};
 pub use wide::Wide;
 

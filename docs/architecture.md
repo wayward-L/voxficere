@@ -37,9 +37,14 @@
 
 链路与设备只在 main-loop 线程上重建；音频线程只做环形缓冲搬运，不参与路由决策。
 
-参数发布：控制侧把整套参数打包成不可变 `DspConfig`，原子发布；音频线程每 quantum 读
-一次。结构不变只更新系数（20 ms 平滑）；band 数/开关变化时用预分配状态就地重建。
-预设切换做 10 ms 交叉淡化（ADR-0011）。
+参数发布：控制侧（engine）把整份设置翻译成 `DspCommand` 序列，投进无锁 SPSC 队列
+`CommandQueue`（`crates/dsp/src/command.rs`，每命令 4 个 `AtomicU32` 字、容量 256、
+满则丢）。音频线程在处理每个 quantum 之前 `pop()` 干净队列并逐条 `Processor::apply()`，
+全程零锁、零分配。`Processor`（`crates/dsp/src/processor.rs`）持有 `GraphicEq` + `Play`
++ `Effects`，是音频线程独享的处理流水。
+
+不变量：命令丢失不会造成危险状态——engine 只在下一次状态变化时重推整份设置；`Processor`
+内部状态始终是「最后成功应用的命令」的结果。
 
 ## 命令注册表
 

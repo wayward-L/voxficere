@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+voxficere-dsp.workspace = true
 voxficere-audio-io.workspace = true
 voxficere-automation.workspace = true
 voxficere-engine.workspace = true

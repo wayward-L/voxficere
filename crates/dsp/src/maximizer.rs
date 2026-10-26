@@ -36,7 +36,20 @@ pub const QUANTIZE_20: i32 = 3;
 pub const QUANTIZE_24: i32 = 4;
 
 /// 每个声道的包络/斜坡状态。
-#[derive(Clone, Copy, Debug)]
+impl ChannelState {
+    /// 清空延迟线与包络状态（对应上游重新初始化时的 `DSPS_INIT_MEMORY`）。
+    fn reset(&mut self, max_delay: usize) {
+        self.delay.iter_mut().for_each(|value| *value = 0.0);
+        self.write_index = 0;
+        self.max_abs = 0.0;
+        self.delta = 0.0;
+        self.env = 0.0;
+        self.ramp_count = 0;
+        let _ = max_delay;
+    }
+}
+
+#[derive(Clone, Debug)]
 struct ChannelState {
     delay: [f32; MAX_DELAY_LEN],
     write_index: usize,
@@ -154,6 +167,34 @@ impl Maximizer {
     pub fn set_target_level(&mut self, target_level: f32) {
         if target_level.is_finite() && target_level > 0.0 {
             self.target_level = target_level;
+        }
+    }
+
+    /// 设置自适应增益的上限（上游 `MAXIMIZE_GAIN_BOOST` 参数）。
+    ///
+    /// 值来自 `dfxp_CommunicateDynamicBoost` 的量化表，是**线性**增益：
+    /// 0 dB → 1.0，30 dB → 31.62。上游 clamp 到 `>= 1.06`，这里保持一致。
+    pub fn set_gain_boost(&mut self, gain_boost: f32) {
+        let clamped = if gain_boost.is_finite() {
+            gain_boost.max(1.06)
+        } else {
+            1.06
+        };
+        self.gain_boost = clamped;
+    }
+
+    /// 设置看前延迟（上游 `MAXIMIZE_MAX_DELAY`，单位样本）。
+    ///
+    /// 延迟线物理长度固定为 [`MAX_DELAY_LEN`]；改延迟等于重建环形缓冲，
+    /// 因此清空两声道的历史。
+    pub fn set_max_delay(&mut self, max_delay: u32) {
+        let wanted = (max_delay as usize).clamp(1, MAX_DELAY_LEN);
+        if wanted == self.max_delay {
+            return;
+        }
+        self.max_delay = wanted;
+        for channel in [&mut self.left, &mut self.right] {
+            channel.reset(self.max_delay);
         }
     }
 

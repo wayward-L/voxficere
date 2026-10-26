@@ -7,8 +7,12 @@
 //!
 //! M0 实现的是纯状态机（设置 + 校验 + revision）。音频图在 M1 接进来，DSP 在 M2。
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 use thiserror::Error;
+
+use voxficere_dsp::{CommandQueue, DspCommand};
 
 use voxficere_audio_io::{DeviceInfo, StreamStats};
 use voxficere_model::{
@@ -22,6 +26,8 @@ pub struct Engine {
     revision: u64,
     stats: StreamStats,
     devices: Vec<DeviceInfo>,
+    /// 往音频线程下达参数的队列（M3 接入；`None` 表示当前没有活着的音频图）。
+    commands: Option<Arc<CommandQueue>>,
 }
 
 impl Default for Engine {
@@ -38,6 +44,7 @@ impl Engine {
             revision: 0,
             stats: StreamStats::default(),
             devices: Vec::new(),
+            commands: None,
         }
     }
 
@@ -51,6 +58,7 @@ impl Engine {
             revision: 0,
             stats: StreamStats::default(),
             devices: Vec::new(),
+            commands: None,
         })
     }
 
@@ -236,7 +244,49 @@ impl Engine {
             .map_err(|error| CommandError::Rejected(error.to_string()))?;
         self.settings = candidate;
         self.revision = self.revision.saturating_add(1);
+        self.sync_commands();
         Ok(())
+    }
+
+    /// 接上音频图的参数队列（启动时由 `apps/voxficere` 调用）。
+    pub fn set_command_queue(&mut self, commands: Arc<CommandQueue>) {
+        self.commands = Some(commands);
+        self.sync_commands();
+    }
+
+    /// 把当前设置整份推给音频线程。
+    ///
+    /// 队列是「丢了就丢了」的语义（满则丢），所以这里只在状态真的变化时推；
+    /// 推失败（队列满）不影响控制面的返回值——下一次改状态会再推一遍。
+    fn sync_commands(&self) {
+        let Some(commands) = self.commands.as_ref() else {
+            return;
+        };
+        let settings = &self.settings;
+        let mut out = vec![
+            DspCommand::Power(settings.power),
+            DspCommand::MasterGain(settings.master_gain_db),
+            DspCommand::Balance(settings.balance_db),
+            DspCommand::Leveling(settings.volume_leveling_db),
+            DspCommand::EqOn(settings.eq.on),
+            DspCommand::NumBands(settings.eq.bands.len() as u8),
+        ];
+        for (index, band) in settings.eq.bands.iter().enumerate() {
+            out.push(DspCommand::EqBand {
+                index: index as u8,
+                frequency: band.frequency_hz,
+                gain_db: band.gain_db,
+            });
+        }
+        for (index, value) in settings.effects.values.iter().enumerate() {
+            out.push(DspCommand::EffectValue {
+                effect: index as u8,
+                value: *value,
+            });
+        }
+        for command in out {
+            let _ = commands.push(command);
+        }
     }
 
     /// 测试与 M1 用：直接写入统计。
@@ -337,7 +387,41 @@ pub fn limits() -> Value {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    #[test]
+    fn settings_changes_reach_the_audio_queue() {
+        use std::sync::Arc;
+        use voxficere_dsp::{CommandQueue, DspCommand};
+
+        let queue = Arc::new(CommandQueue::new());
+        let mut engine = Engine::new();
+        engine.set_command_queue(queue.clone());
+
+        // 接上队列时会把当前设置整份推一遍。
+        let mut drained = Vec::new();
+        while let Some(command) = queue.pop() {
+            drained.push(command);
+        }
+        assert!(drained.contains(&DspCommand::Power(true)));
+
+        engine
+            .execute(
+                "dsp.set_effect",
+                serde_json::json!({ "effect": "bass", "value": 7.5 }),
+            )
+            .expect("设置效果值应当成功");
+        let mut values = Vec::new();
+        while let Some(command) = queue.pop() {
+            if let DspCommand::EffectValue { effect, value } = command {
+                values.push((effect, value));
+            }
+        }
+        assert!(
+            values.contains(&(4, 7.5f32)),
+            "bass 是第 4 个效果，实际 {values:?}"
+        );
+    }
 
     use super::*;
 

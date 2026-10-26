@@ -39,8 +39,9 @@
 
 进度：效果值映射（UI 0–10 → MIDI → DSP 参数的五张量化表 + `dfxpComm` 组合逻辑 +
 bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stage-mapping`，
-640 项量化表 + 1536 项 boost/cut 系数全一致）。下一步是把映射接进 `Play`/engine，
-再补控制通道。控制通道（`$XDG_RUNTIME_DIR/voxficere/control.sock`，JSONL 双工，0600）、命令注册表、
+640 项量化表 + 1536 项 boost/cut 系数全一致）；映射已接进音频路径——`Processor`（EQ+Play）
+跑在 PipeWire 播放回调里，engine 每次状态变化把整份参数经无锁队列 `CommandQueue`
+推给音频线程（`cargo xtask e2e` 仍然通过）。下一步是控制通道。控制通道（`$XDG_RUNTIME_DIR/voxficere/control.sock`，JSONL 双工，0600）、命令注册表、
 `voxficere-cli`；UI 与 CLI 走完全相同的命令路径。
 
 验收：集成测试覆盖全部命令；状态变更事件可订阅；非法参数返回结构化错误而不 panic。

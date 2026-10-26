@@ -7,11 +7,13 @@
 //!   `--duration <秒>` 让它自己退出，供 e2e 测试使用。
 
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::{Arg, ArgAction, Command};
 use voxficere_audio_io::{AudioGraph, GraphOptions, list_devices, restore_default_sink};
 use voxficere_automation::{Response, handle_line};
+use voxficere_dsp::CommandQueue;
 use voxficere_engine::Engine;
 use voxficere_format::{AudioState, clear_audio_state, load_audio_state, save_audio_state};
 use voxficere_ui_egui::APP_NAME;
@@ -91,10 +93,14 @@ fn run() -> anyhow::Result<ExitCode> {
     recover_after_crash(pending_state.as_ref());
 
     let target = matches.get_one::<String>("device").cloned();
+    // 引擎 → 音频线程的参数通道：无锁队列，音频回调每 quantum 取一次。
+    let commands = Arc::new(CommandQueue::new());
+    engine.set_command_queue(commands.clone());
     let options = GraphOptions {
         target_sink: target,
         quantum: None,
         previous_default: fallback_previous,
+        commands: Some(commands),
     };
     let graph = AudioGraph::new(options)?;
     engine.set_devices(graph.devices());

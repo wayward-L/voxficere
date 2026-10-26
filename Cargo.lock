@@ -686,6 +686,7 @@ dependencies = [
  "serde_json",
  "voxficere-audio-io",
  "voxficere-automation",
+ "voxficere-dsp",
  "voxficere-engine",
  "voxficere-format",
  "voxficere-ui-egui",
@@ -697,6 +698,7 @@ version = "0.1.0"
 dependencies = [
  "pipewire",
  "thiserror 1.0.69",
+ "voxficere-dsp",
 ]
 
 [[package]]

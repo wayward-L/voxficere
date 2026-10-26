@@ -16,7 +16,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use voxficere_dsp::{CommandQueue, Processor};
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -51,6 +53,8 @@ pub struct GraphOptions {
     pub quantum: Option<u32>,
     /// 上次接管前的系统默认输出（崩溃恢复用）：当前默认值已经指向我们时用它兜底。
     pub previous_default: Option<String>,
+    /// 引擎往音频线程下达参数的无锁队列；`None` 表示不透传命令（纯直通图）。
+    pub commands: Option<Arc<CommandQueue>>,
 }
 
 impl GraphOptions {
@@ -70,6 +74,8 @@ struct CaptureData {
 struct PlaybackData {
     shared: Rc<Shared>,
     scratch: Vec<f32>,
+    /// 音频线程独享的处理流水（EQ + Play）。
+    processor: Processor,
 }
 
 /// 一条播放流及其监听器。
@@ -120,6 +126,8 @@ struct Shared {
     playback_node: Cell<u32>,
     /// registry 里的 port：id → 归属节点/方向/名字。
     ports: RefCell<HashMap<u32, PortEntry>>,
+    /// 引擎 → 音频线程的参数队列。
+    commands: Option<Arc<CommandQueue>>,
     /// 我们自己建立的 link，必须持有，否则会被回收。
     links: RefCell<Vec<pw::link::Link>>,
     /// 已经连好的 (播放节点, 目标节点) 对，避免重复拆建。
@@ -204,6 +212,7 @@ impl AudioGraph {
             previous_default: RefCell::new(None),
             known_previous: RefCell::new(options.previous_default.clone()),
             owns_default: Cell::new(false),
+            commands: options.commands.clone(),
         });
 
         let registry_listener = {
@@ -891,6 +900,7 @@ fn build_playback(
     let data = PlaybackData {
         shared: shared.clone(),
         scratch: vec![0.0; RING_CAPACITY_FRAMES * GRAPH_CHANNELS],
+        processor: Processor::new(GRAPH_RATE as f32),
     };
     let listener = stream
         .add_local_listener_with_user_data(data)
@@ -1013,6 +1023,15 @@ impl PlaybackData {
             let frames = (raw.len() / frame_bytes).min(self.scratch.len() / channels);
             let samples = &mut self.scratch[..frames * channels];
             let played = self.shared.ring.pull(samples);
+
+            // 先把控制侧攒下的命令全部吃掉，再把音频送进流水。
+            if let Some(commands) = self.shared.commands.as_ref() {
+                while let Some(command) = commands.pop() {
+                    let _ = self.processor.apply(command);
+                }
+            }
+            let _ = self.processor.process(samples, frames, channels);
+
             for (index, sample) in samples.iter().enumerate() {
                 let start = index * 4;
                 raw[start..start + 4].copy_from_slice(&sample.to_le_bytes());
@@ -1044,7 +1063,7 @@ mod tests {
         let options = GraphOptions {
             target_sink: Some("alsa_output.x".to_owned()),
             quantum: Some(128),
-            previous_default: None,
+            ..GraphOptions::default()
         };
         assert_eq!(options.quantum(), 128);
     }
