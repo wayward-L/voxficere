@@ -198,7 +198,10 @@ fn noise(_seconds: usize) -> Vec<f32> {
     out
 }
 
-const INPUTS: &[(&str, fn(usize) -> Vec<f32>)] = &[
+/// 输入渲染函数：帧数 → 交错立体声样本。
+type Render = fn(usize) -> Vec<f32>;
+
+const INPUTS: &[(&str, Render)] = &[
     ("sine-440", sine440),
     ("impulse", impulse),
     ("multi", multi),
@@ -220,7 +223,10 @@ fn run_stage(reference: &Path, input: &Path, output: &Path, case: &PlayCase) -> 
         .arg("--play-dry")
         .arg(format!("{}", case.dry))
         .arg("--play-aural")
-        .arg(format!("{},{},{}", case.aural.0, case.aural.1, case.aural.2))
+        .arg(format!(
+            "{},{},{}",
+            case.aural.0, case.aural.1, case.aural.2
+        ))
         .arg("--play-lex")
         .arg(format!("{},{},{}", case.lex.0, case.lex.1, case.lex.2))
         .arg("--play-wide")

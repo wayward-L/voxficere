@@ -15,6 +15,7 @@ pub mod leveling;
 pub mod lex;
 pub mod maximizer;
 pub mod play;
+pub mod spectrum;
 pub mod wide;
 
 pub use aural::Aural;
@@ -24,6 +25,7 @@ pub use leveling::VolumeLeveling;
 pub use lex::Lex;
 pub use maximizer::Maximizer;
 pub use play::{BassCoefficients, Play};
+pub use spectrum::{MAX_BAND_BUFFER_LEN, NUM_BANDS, Spectrum};
 pub use wide::Wide;
 
 /// planar（声道优先）音频块视图。

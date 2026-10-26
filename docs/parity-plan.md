@@ -311,3 +311,27 @@ ambience → Lex 的 `decay/lat6_coeff/wet/dry`（roomsize 固定 64）、surrou
 
 `cargo xtask stage-play` 覆盖 8 种链配置（全开/只 fidelity/只 ambience/只 surround/只 bass/
 耳机/全关/bypass）× 4 种输入 = **32 组**，全部 bit-identical。
+
+## 频谱（`ptutil/DspUtil/spectrum`）
+
+上游的「频谱」不是 FFT，而是 **10 个固定系数的带通滤波器并联**（44.1 kHz 下用
+`mkfilter -Bu -Bp` 设计出来的常量），每个滤波器吃相邻样本的差分，输出平方后做一阶平滑，
+再用位移近似开方（`union { int tmp; float x; }`，误差 ≤6%）压成 0..1 的电平。
+`crates/dsp/src/spectrum.rs` 逐位复刻了这条路径：`(1e-5)` 反下溢偏置、位技巧开方、
+`band_buf` 环形延迟缓冲、96k/192k 按 2/4 抽取。
+
+三个必须小心的点：
+
+- **参数必须放在最后一次 `spectrumReset()` 之后设**。`spectrumProcess()` 在采样率变化时
+  会 reset，`spectrumSetDelay()`/`spectrumSetSensitivity()` 内部也会 reset，而 reset 会把
+  时间常数打回默认 10 秒。参考实现对拍入口的顺序是：0 样本空跑一次对齐采样率 → 设 delay →
+  设 sensitivity → 显式 `spectrumReset()` → 设时间常数 → 才开始跑。
+- **输入必须先归一化**。harness 的其它阶段都做了 `sample / 32768`，频谱分支一开始漏了，
+  于是 0.3 幅度的正弦按 9830 的量级喂进去，10 个频段全被顶到 1.0 —— 对拍前一律
+  `static_cast<float>(wav.samples[i]) * (1.0f / 32768.0f)`。
+- **刷新是单次 `if` 不是 `while`**。上游用 `time_since_last_buffer_store >= refresh_rate_secs`
+  判断一次就够（每块 256 帧 = 5.33 ms，而刷新周期 40 ms）。
+
+`cargo xtask stage-spectrum` 覆盖 4 种参数（default / 时间常数 1 s / 灵敏度 0.5 / 延迟 20 ms）
+× 6 种输入（sine-440、sine-80、multi、noise、quiet(1e-3)、tiny(1e-5)）= **24 组、每组 188 块**，
+逐块逐段与参考完全一致（最大差 0.0）。

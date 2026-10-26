@@ -27,6 +27,10 @@ extern "C" {
 #include "comSftwr.h"
 }
 
+/* 频谱模块是 C++ 编译的（ptutil/DspUtil/spectrum/*.cpp），所以它的头必须
+ * 放在 extern "C" 之外，否则链接时找的是 C 名字、库里是 C++ 名字。 */
+#include "spectrum.h"
+
 namespace {
 
 /* Lex 混响的可调参数。负值表示保留上游默认值。 */
@@ -142,6 +146,10 @@ int run_stage(const char *stage,
               int bands,
               const std::vector<std::pair<int, std::pair<double, double>>> &eq_bands,
               double filter_q,
+              const char *spectrum_out_path,
+              double spectrum_sensitivity,
+              double spectrum_time_constant,
+              double spectrum_delay,
               const LexOptions &lexo,
               const DlyOptions &dlyo);
 
@@ -339,7 +347,7 @@ void usage() {
         "  --normalization <db>     归一化目标（dB）\n"
         "  --save <path.fac>        把当前设置存成预设（不需要 --in/--out）\n"
         "  --preset-name <name>     配合 --save 的预设名\n"
-        "  --stage <name>           只跑单个模块（eq/maximizer/aural/wide/lex/dly8）\n"
+        "  --stage <name>           只跑单个模块（eq/maximizer/aural/wide/lex/dly8/play/spectrum）\n"
         "  --dly-delay i=v,...       Dly8 抽头延迟（样本数），可多次传\n"
         "  --dly-feedback i=v,...    Dly8 反馈系数\n"
         "  --dly-gain i=v,...        Dly8 抽头增益\n"
@@ -370,18 +378,23 @@ int run_stage(const char *stage,
               double target_level,
               double maxi_wet,
               double maxi_dry,
+              const char *spectrum_out_path,
+              double spectrum_sensitivity,
+              double spectrum_time_constant,
+              double spectrum_delay,
               const LexOptions &lexo,
               const DlyOptions &dlyo,
               const PlayOptions &playo,
               bool out_float) {
-    if (in_path == nullptr || out_path == nullptr) {
+    const bool spectrum_stage = std::strcmp(stage, "spectrum") == 0;
+    if (in_path == nullptr || (out_path == nullptr && !spectrum_stage)) {
         usage();
         return 2;
     }
     if (std::strcmp(stage, "eq") != 0 && std::strcmp(stage, "maximizer") != 0 &&
         std::strcmp(stage, "aural") != 0 && std::strcmp(stage, "wide") != 0 &&
         std::strcmp(stage, "lex") != 0 && std::strcmp(stage, "dly8") != 0 &&
-        std::strcmp(stage, "play") != 0) {
+        std::strcmp(stage, "play") != 0 && std::strcmp(stage, "spectrum") != 0) {
         std::fprintf(stderr, "未知模块: %s（目前有 eq、maximizer、aural、wide、lex、dly8）\n", stage);
         return 2;
     }
@@ -565,6 +578,88 @@ int run_stage(const char *stage,
             return 1;
         }
         std::printf("dfx-ref: stage=dly8 frames=%zu\n", frames);
+        return 0;
+    }
+
+    if (std::strcmp(stage, "spectrum") == 0) {
+        // 频谱只吃音频、不改变信号：逐块喂 spectrumProcess，把每次刷新后的
+        // band_values 落成文本，供 Rust 侧逐块对拍。
+        PT_HANDLE *spectrum = nullptr;
+        const float delay_secs = 0.0f;
+        const float refresh_secs = 0.040f;
+        if (spectrumNew(&spectrum, 10, delay_secs, refresh_secs, nullptr, 0) != OKAY) {
+            std::fprintf(stderr, "spectrumNew 失败\n");
+            return 1;
+        }
+        // 频谱参数必须在「最后一次 reset」之后设，否则会被打回默认：
+        //   - spectrumProcess 检测到采样率变化会 spectrumReset()，
+        //   - spectrumSetDelay()/spectrumSetSensitivity() 内部也会 reset，
+        // 而 reset 会把时间常数打回默认 10 秒。所以顺序是：
+        // 先用 0 个样本空跑一次对齐采样率（会顺带存一次全零，无害），
+        // 再设 delay / sensitivity，然后显式 reset 把显示缓冲清干净，
+        // 最后设时间常数（之后不再有 reset）。
+        {
+            float dummy[2] = {0.0f, 0.0f};
+            if (spectrumProcess(spectrum, dummy, 0, 2, static_cast<float>(wav.sample_rate), 1) != OKAY) {
+                std::fprintf(stderr, "spectrumProcess（参数对齐）失败\n");
+                return 1;
+            }
+        }
+        if (spectrum_delay >= 0.0 &&
+            spectrumSetDelay(spectrum, static_cast<float>(spectrum_delay)) != OKAY) {
+            std::fprintf(stderr, "spectrumSetDelay 失败\n");
+            return 1;
+        }
+        if (spectrum_sensitivity >= 0.0 &&
+            spectrumSetSensitivity(spectrum, static_cast<float>(spectrum_sensitivity)) != OKAY) {
+            std::fprintf(stderr, "spectrumSetSensitivity 失败\n");
+            return 1;
+        }
+        if (spectrumReset(spectrum) != OKAY) {
+            std::fprintf(stderr, "spectrumReset 失败\n");
+            return 1;
+        }
+        if (spectrum_time_constant > 0.0 &&
+            spectrumSetTimeConstant(spectrum, static_cast<float>(spectrum_time_constant)) != OKAY) {
+            std::fprintf(stderr, "spectrumSetTimeConstant 失败\n");
+            return 1;
+        }
+
+        std::FILE *dump = std::fopen(spectrum_out_path, "w");
+        if (dump == nullptr) {
+            std::fprintf(stderr, "无法写入 %s\n", spectrum_out_path);
+            return 1;
+        }
+
+        const size_t block = 256;
+        std::vector<unsigned char> raw(sizeof(float) * block * 2, 0);
+        float *data = reinterpret_cast<float *>(raw.data());
+        size_t offset = 0;
+        size_t blocks = 0;
+        while (offset < wav.samples.size()) {
+            const size_t count = std::min(block, (wav.samples.size() - offset) / wav.channels);
+            for (size_t i = 0; i < count * wav.channels; i++) {
+                data[i] = static_cast<float>(wav.samples[offset + i]) * (1.0f / 32768.0f);
+            }
+            if (spectrumProcess(spectrum, data, static_cast<int>(count),
+                                static_cast<int>(wav.channels),
+                                static_cast<float>(wav.sample_rate), 1) != OKAY) {
+                std::fprintf(stderr, "spectrumProcess 失败\n");
+                return 1;
+            }
+            float values[10] = {0.0f};
+            spectrumGetBandValues(spectrum, values, 10);
+            std::fprintf(dump, "%zu", blocks);
+            for (int band = 0; band < 10; band++) {
+                std::fprintf(dump, ",%.9g", static_cast<double>(values[band]));
+            }
+            std::fprintf(dump, "\n");
+            offset += count * wav.channels;
+            blocks++;
+        }
+        std::fclose(dump);
+        std::printf("dfx-ref: stage=spectrum frames=%zu blocks=%zu out=%s\n",
+                    wav.samples.size() / wav.channels, blocks, spectrum_out_path);
         return 0;
     }
 
@@ -907,6 +1002,10 @@ int main(int argc, char **argv) {
     double filter_q = 1.0;
     double normalization = 0.0;
     double aural_drive = -1.0;
+    std::string spectrum_out;
+    double spectrum_sensitivity = -1.0;
+    double spectrum_time_constant = -1.0;
+    double spectrum_delay = -1.0;
     double aural_odd = -1.0;
     double aural_even = -1.0;
     double aural_wet = 1.0;
@@ -999,6 +1098,10 @@ int main(int argc, char **argv) {
         else if (std::strcmp(arg, "--maxi-wet") == 0) { maxi_wet = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--maxi-dry") == 0) { maxi_dry = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--aural-drive") == 0) { aural_drive = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--spectrum-out") == 0) { spectrum_out = argv[++i]; }
+        else if (std::strcmp(arg, "--spectrum-sensitivity") == 0) { spectrum_sensitivity = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--spectrum-time-constant") == 0) { spectrum_time_constant = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--spectrum-delay") == 0) { spectrum_delay = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--aural-odd") == 0) { aural_odd = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--aural-even") == 0) { aural_even = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--aural-wet") == 0) { aural_wet = std::atof(argv[++i]); }
@@ -1029,7 +1132,12 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
-    if (save_path == nullptr && (in_path == nullptr || out_path == nullptr)) {
+    const bool spectrum_stage_main = (stage != nullptr) && std::strcmp(stage, "spectrum") == 0;
+    if (save_path == nullptr && in_path == nullptr) {
+        usage();
+        return 2;
+    }
+    if (save_path == nullptr && out_path == nullptr && !spectrum_stage_main) {
         usage();
         return 2;
     }
@@ -1042,7 +1150,10 @@ int main(int argc, char **argv) {
         return run_stage(stage, in_path, out_path, aural_drive, aural_odd, aural_even, aural_wet,
                          aural_dry, wide_intensity, wide_bypass, bands, eq_bands, filter_q,
                          master_gain, balance, normalization, leveling, target_level, maxi_wet,
-                         maxi_dry, lexo, dlyo, playo, out_float);
+                         maxi_dry,
+                         spectrum_out.empty() ? nullptr : spectrum_out.c_str(),
+                         spectrum_sensitivity, spectrum_time_constant, spectrum_delay,
+                         lexo, dlyo, playo, out_float);
     }
 
     if (save_path != nullptr) {
