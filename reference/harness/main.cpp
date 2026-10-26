@@ -20,6 +20,7 @@ extern "C" {
 #include "c_dsps.h"
 #include "c_max.h"
 #include "c_aural.h"
+#include "c_wid.h"
 #include "comSftwr.h"
 }
 
@@ -35,6 +36,8 @@ int run_stage(const char *stage,
               double aural_even,
               double aural_wet,
               double aural_dry,
+              double wide_intensity,
+              int wide_bypass,
               int bands,
               const std::vector<std::pair<int, std::pair<double, double>>> &eq_bands,
               double filter_q);
@@ -246,6 +249,8 @@ int run_stage(const char *stage,
               double aural_even,
               double aural_wet,
               double aural_dry,
+              double wide_intensity,
+              int wide_bypass,
               int bands,
               const std::vector<std::pair<int, std::pair<double, double>>> &eq_bands,
               double filter_q,
@@ -262,8 +267,8 @@ int run_stage(const char *stage,
         return 2;
     }
     if (std::strcmp(stage, "eq") != 0 && std::strcmp(stage, "maximizer") != 0 &&
-        std::strcmp(stage, "aural") != 0) {
-        std::fprintf(stderr, "未知模块: %s（目前有 eq、maximizer、aural）\n", stage);
+        std::strcmp(stage, "aural") != 0 && std::strcmp(stage, "wide") != 0) {
+        std::fprintf(stderr, "未知模块: %s（目前有 eq、maximizer、aural、wide）\n", stage);
         return 2;
     }
 
@@ -323,6 +328,56 @@ int run_stage(const char *stage,
             return 1;
         }
         std::printf("dfx-ref: stage=aural frames=%zu\n", frames);
+        return 0;
+    }
+
+    if (std::strcmp(stage, "wide") == 0) {
+        std::vector<unsigned char> params(sizeof(struct dspWideStructType) + 64, 0);
+        std::vector<float> memory(DSPS_SOFT_MEM_WIDE_LENGTH, 0.0f);
+        struct dspWideStructType *s = reinterpret_cast<struct dspWideStructType *>(params.data());
+        if (dspsWideInit(reinterpret_cast<float *>(s), memory.data(), 0, nullptr,
+                         DSPS_INIT_PARAMS | DSPS_INIT_MEMORY,
+                         static_cast<float>(wav.sample_rate)) != OKAY) {
+            std::fprintf(stderr, "dfx-ref: dspsWideInit 失败\n");
+            return 1;
+        }
+        s->stereo_in_flag = 1;
+        if (wide_intensity >= 0.0) { s->intensity = static_cast<float>(wide_intensity); }
+        s->bypass_flag = wide_bypass;
+
+        const size_t frames = wav.samples.size() / wav.channels;
+        std::vector<float> data(frames * wav.channels);
+        for (size_t i = 0; i < data.size(); ++i) {
+            data[i] = static_cast<float>(wav.samples[i]) * (1.0f / 32768.0f);
+        }
+        const int window = 256;
+        for (size_t offset = 0; offset < frames; offset += window) {
+            const int count = static_cast<int>(std::min<size_t>(window, frames - offset));
+            dspsWideProcess32(reinterpret_cast<int32_t *>(data.data() + offset * wav.channels), count,
+                              reinterpret_cast<float *>(s), nullptr, nullptr, nullptr,
+                              COM_32_BIT_FLOAT_SAMPLES);
+        }
+        if (out_float) {
+            if (!save_wav_float(out_path, data, wav.sample_rate, wav.channels, &error)) {
+                std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+                return 1;
+            }
+            std::printf("dfx-ref: stage=wide frames=%zu intensity=%.9f bypass=%d\n",
+                        frames, s->intensity, s->bypass_flag);
+            return 0;
+        }
+        for (size_t i = 0; i < data.size(); ++i) {
+            float value = data[i];
+            if (!(value == value)) { value = 0.0f; }
+            if (value > 1.0f) { value = 1.0f; }
+            if (value < -1.0f) { value = -1.0f; }
+            wav.samples[i] = static_cast<int16_t>(std::lround(value * 32767.0f));
+        }
+        if (!save_wav(out_path, wav, &error)) {
+            std::fprintf(stderr, "dfx-ref: %s\n", error.c_str());
+            return 1;
+        }
+        std::printf("dfx-ref: stage=wide frames=%zu\n", frames);
         return 0;
     }
 
@@ -476,6 +531,8 @@ int main(int argc, char **argv) {
     double aural_even = -1.0;
     double aural_wet = 1.0;
     double aural_dry = 0.0;
+    double wide_intensity = -1.0;
+    int wide_bypass = 0;
     std::vector<std::pair<DfxDsp::Effect, double>> effects;
     std::vector<std::pair<int, std::pair<double, double>>> eq_bands;
 
@@ -506,6 +563,8 @@ int main(int argc, char **argv) {
         else if (std::strcmp(arg, "--aural-even") == 0) { aural_even = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--aural-wet") == 0) { aural_wet = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--aural-dry") == 0) { aural_dry = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--wide-intensity") == 0) { wide_intensity = std::atof(argv[++i]); }
+        else if (std::strcmp(arg, "--wide-bypass") == 0) { wide_bypass = 1; }
         else if (starts_with(arg, "--effect")) {
             std::string spec = argv[++i];
             size_t eq = spec.find('=');
@@ -541,8 +600,9 @@ int main(int argc, char **argv) {
 
     if (stage != nullptr) {
         return run_stage(stage, in_path, out_path, aural_drive, aural_odd, aural_even, aural_wet,
-                         aural_dry, bands, eq_bands, filter_q, master_gain, balance, normalization,
-                         leveling, target_level, maxi_wet, maxi_dry, out_float);
+                         aural_dry, wide_intensity, wide_bypass, bands, eq_bands, filter_q,
+                         master_gain, balance, normalization, leveling, target_level, maxi_wet,
+                         maxi_dry, out_float);
     }
 
     if (save_path != nullptr) {

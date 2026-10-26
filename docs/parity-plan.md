@@ -177,6 +177,31 @@ EQ 的处理链不只有双二阶段，`sosProcessBuffer` 尾部还有一级增�
 `cargo xtask stage-aural` 覆盖 6 种设置（默认/drive 0.5/drive 4.0/只开偶次/混合
 wet-dry/纯 dry）× 4 种输入 = **24 组**，全部 bit-identical。
 
+### Wide（surround）
+
+上游 `Wide32.c` 的处理函数打的是 "Theremino V2.0.3 - SURROUND SIMPLIFIED AND
+IMPROVED" 旗号：**init 里那套延迟线 / 色散参数（`dispersion_l/r`、`center_gain`、
+`center_depth`、`a1/a0`）在这一版处理里完全没被用到**，实际算法只有中置/侧向分解：
+
+```
+mono = (in1 + in2) * 0.5
+side = in - mono
+out  = mono * (1 - 0.3*intensity) + side * (1 + 3.0*intensity)
+```
+
+移植要点：
+
+- 两个增益在**循环外**用 double 算再落 float（`1 + 3.0 * intensity`、`1 - 0.3 *
+  intensity`），逐样本只做 float 乘加；改成 f32 提前算会在 intensity=0.5 时差 1 ULP。
+- 模块**无内部状态**，也不调 `kerWetDry`；`bypass_flag` 直接输出原始输入。
+- 单声道分支：上游先把 `in2` 置 0（于是 `mono = in1*0.5`），再把 `out1/out2` 各乘 0.5。
+- 参考侧要给 `dspsWideInit` 传一块 `DSPS_SOFT_MEM_WIDE_LENGTH` 大小的 memory 缓冲区：
+  init 会把 `dly_start_l/r/mono` 指进去并清零，传 `nullptr` 直接 segfault（Wide 的处理
+  虽然不用这些指针，但 init 会写）。
+
+`cargo xtask stage-wide` 覆盖 5 种设置（默认/intensity 0/0.5/1.0/bypass）× 4 种输入
+（双声道不同频率、双声道相同、多音、噪声）= **20 组**，全部 bit-identical。
+
 ### 链路真相：`ply0` 就是 Play32
 
 DFX 只注册**一个** DSP 函数（`DFXP_DSP_FUNCTION_NAME = "ply0"`，见
