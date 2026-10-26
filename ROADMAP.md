@@ -37,7 +37,9 @@
 
 ### M3 — 命令与 CLI
 
-控制通道（`$XDG_RUNTIME_DIR/voxficere/control.sock`，JSONL 双工，0600）、命令注册表、
+进度：效果值映射（UI 0–10 → MIDI → DSP 参数的五张量化表 + `dfxpComm` 组合逻辑）
+已移植并 bit-exact（`cargo xtask stage-mapping`，640 项全一致）；bass boost 的
+boost/cut 滤波系数表待下一部分。控制通道（`$XDG_RUNTIME_DIR/voxficere/control.sock`，JSONL 双工，0600）、命令注册表、
 `voxficere-cli`；UI 与 CLI 走完全相同的命令路径。
 
 验收：集成测试覆盖全部命令；状态变更事件可订阅；非法参数返回结构化错误而不 panic。

@@ -30,6 +30,8 @@ extern "C" {
 /* 频谱模块是 C++ 编译的（ptutil/DspUtil/spectrum/*.cpp），所以它的头必须
  * 放在 extern "C" 之外，否则链接时找的是 C 名字、库里是 C++ 名字。 */
 #include "spectrum.h"
+#include "qnt.h"
+#include "midi.h"
 
 namespace {
 
@@ -977,12 +979,67 @@ int run_stage(const char *stage,
 
 }  // namespace
 
+
+/* Dump the five static quantizer tables (dfxpQnt.cpp 的 MIDI→DSP 映射表). */
+static int run_dump_qnt(const char *path)
+{
+    struct table_def {
+        const char *name;
+        double out_min;
+        double out_max;
+        int response;
+    };
+    const table_def defs[] = {
+        {"fidelity", (double)DSP_AURAL_DRIVE_MIN_VALUE,
+         (double)DSP_AURAL_DRIVE_MAX_VALUE * (double)PLY_FIDELITY_INTENSITY_MAX_SCALE, QNT_RESPONSE_LINEAR},
+        {"ambience", (double)PLY_DECAY_MIN_VALUE, (double)PLY_DECAY_MAX_VALUE, QNT_RESPONSE_EXP},
+        {"dynamic_boost", (double)DSP_MAXIMIZE_GAIN_BOOST_MIN_VALUE,
+         (double)DSP_MAXIMIZE_GAIN_BOOST_MAX_VALUE, QNT_RESPONSE_MAXI_BOOST_DSP},
+        {"spaciousness", (double)DSP_WID_INTENSITY_MIN_VALUE,
+         (double)DSP_WID_INTENSITY_MAX_VALUE * (double)PLY_WIDENER_BOOST_MAX_SCALE, QNT_RESPONSE_LINEAR},
+        {"room_size", (double)DSP_LEX_ROOM_SIZE_MIN_VALUE, (double)DSP_LEX_ROOM_SIZE_MAX_VALUE,
+         QNT_RESPONSE_LINEAR},
+    };
+
+    FILE *out = std::fopen(path, "w");
+    if (out == nullptr) {
+        std::fprintf(stderr, "dfx-ref: cannot open %s\n", path);
+        return 2;
+    }
+
+    for (const table_def &def : defs) {
+        PT_HANDLE *handle = nullptr;
+        int rc = qntIToRInit(&handle, nullptr, MIDI_MIN_VALUE, MIDI_MAX_VALUE,
+                             (realtype)def.out_min, (realtype)def.out_max, IS_FALSE, 0, IS_FALSE,
+                             IS_FALSE, (realtype)0.0, def.response);
+        if (rc != OKAY || handle == nullptr) {
+            std::fprintf(stderr, "dfx-ref: qntIToRInit failed for %s (rc=%d)\n", def.name, rc);
+            std::fclose(out);
+            return 3;
+        }
+        for (int midi = MIDI_MIN_VALUE; midi <= MIDI_MAX_VALUE; midi++) {
+            realtype value = 0.0f;
+            if (qntIToRCalc(handle, midi, &value) != OKAY) {
+                std::fprintf(stderr, "dfx-ref: qntIToRCalc failed for %s at %d\n", def.name, midi);
+                std::fclose(out);
+                return 4;
+            }
+            std::fprintf(out, "%s,%d,%.9g\n", def.name, midi, (double)value);
+        }
+    }
+
+    std::fclose(out);
+    std::printf("dfx-ref: dumped 5 quantizer tables to %s\n", path);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *in_path = nullptr;
     const char *out_path = nullptr;
     const char *preset_path = nullptr;
     const char *save_path = nullptr;
     const char *stage = nullptr;
+    const char *dump_qnt_path = nullptr;
     LexOptions lexo;
     DlyOptions dlyo;
     PlayOptions playo;
@@ -1033,6 +1090,7 @@ int main(int argc, char **argv) {
         else if (starts_with(arg, "--normalization")) { normalization = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--save") == 0) { save_path = argv[++i]; }
         else if (std::strcmp(arg, "--stage") == 0) { stage = argv[++i]; }
+        else if (std::strcmp(arg, "--dump-qnt") == 0) { dump_qnt_path = argv[++i]; }
         else if (std::strcmp(arg, "--float") == 0) { out_float = true; }
         else if (std::strcmp(arg, "--lex-roomsize") == 0) { lexo.roomsize = std::atof(argv[++i]); }
         else if (std::strcmp(arg, "--lex-decay") == 0) { lexo.decay = std::atof(argv[++i]); }
@@ -1133,6 +1191,10 @@ int main(int argc, char **argv) {
         }
     }
     const bool spectrum_stage_main = (stage != nullptr) && std::strcmp(stage, "spectrum") == 0;
+    if (dump_qnt_path != nullptr) {
+        return run_dump_qnt(dump_qnt_path);
+    }
+
     if (save_path == nullptr && in_path == nullptr) {
         usage();
         return 2;

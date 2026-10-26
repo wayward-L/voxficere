@@ -335,3 +335,37 @@ ambience → Lex 的 `decay/lat6_coeff/wet/dry`（roomsize 固定 64）、surrou
 `cargo xtask stage-spectrum` 覆盖 4 种参数（default / 时间常数 1 s / 灵敏度 0.5 / 延迟 20 ms）
 × 6 种输入（sine-440、sine-80、multi、noise、quiet(1e-3)、tiny(1e-5)）= **24 组、每组 188 块**，
 逐块逐段与参考完全一致（最大差 0.0）。
+
+## 效果值映射（`dfxpComm` + `ptutil/Qnt`）
+
+UI 的 0–10 旋钮到 DSP 参数是三层：
+
+1. `qntRToIInit`（LINEAR + 128 级量化）把 0–10 换成 MIDI 0–127；
+2. `qntIToRCalc` 查表把 MIDI 换成物理量，五张静态表在 `dfxpQnt.cpp:104` 初始化：
+
+   | 表 | 响应 | 区间 |
+   | --- | --- | --- |
+   | fidelity | LINEAR | 0 .. `DSP_AURAL_DRIVE_MAX_VALUE × 0.8` |
+   | ambience | EXP | 0.095 .. 0.95 |
+   | dynamic_boost | MAXI_BOOST_DSP | 0 .. 30（dB，表内转线性） |
+   | spaciousness | LINEAR | 0 .. 0.7 |
+   | room_size | LINEAR | 0.5 .. 1.5 |
+
+3. `dfxpComm.cpp` 的组合逻辑：fidelity → Aural drive；ambience → Lex 的
+   decay/lat6/wet/dry（room size 硬编码成 MIDI 64）；surround → Wide intensity；
+   dynamic boost → Maximizer gain boost（MIDI 先乘 0.7）。
+
+### 三个必须小心的点
+
+1. **`DSP_AURAL_DRIVE_MAX_VALUE` 要按上游的 double 算式算再截 float**：
+   `(TAU/4.0 * 1.8 * 2.0 * 0.75) as f32`。字面量硬写会差 1 ULP，量化表随之差
+   1 ULP（表现为 `fidelity @ midi 38` 起整段偏 1.19e-7）。
+2. **EXP 表的 `factor` 是 `realtype`（float）**：先 `pow` 出 double 再截 float，
+   之后逐项做 *float* 乘法。用 f64 连乘会让表尾偏 1 ULP。
+3. **MAXI_BOOST_DSP 是分段步进**（0–6 dB 步 0.1、6–12 dB 步 0.2、12–30 dB 步
+   0.5），填完会多出一个点，上游把它覆盖成末项，然后整表转线性 `10^(dB/20)`。
+
+### 对拍
+
+`cargo xtask stage-mapping`：参考侧 `dfx-ref --dump-qnt` 打印 5 张表共 640 项
+（`%.9g`），Rust 用同参数重建后逐项比较，门限 1e-7。当前 640 项全部一致。

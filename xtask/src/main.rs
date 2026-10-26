@@ -17,6 +17,7 @@ mod stage_aural;
 mod stage_dly8;
 mod stage_eq;
 mod stage_lex;
+mod stage_mapping;
 mod stage_maximizer;
 mod stage_play;
 mod stage_spectrum;
@@ -46,6 +47,7 @@ enum Xtask {
     /// 只跑 Dly8 模块对拍
     StageDly8,
     StagePlay,
+    StageMapping,
     StageSpectrum,
     StageEq,
     StageMaximizer,
@@ -80,6 +82,10 @@ fn cli() -> ClapCommand {
         .subcommand(ClapCommand::new("stage-lex").about("Lex 模块级对拍：Rust Lex 对 dfx-ref"))
         .subcommand(ClapCommand::new("stage-dly8").about("Dly8 模块级对拍：Rust Dly8 对 dfx-ref"))
         .subcommand(ClapCommand::new("stage-play").about("链级对拍：Rust Play 对 dfx-ref"))
+        .subcommand(
+            ClapCommand::new("stage-mapping")
+                .about("效果值映射表对拍：Rust 量化表对 dfx-ref --dump-qnt"),
+        )
         .subcommand(ClapCommand::new("stage-spectrum").about("频谱对拍：Rust Spectrum 对 dfx-ref"))
         .subcommand(ClapCommand::new("stage-eq").about("EQ 模块级对拍：Rust GraphicEq 对 dfx-ref"))
         .subcommand(
@@ -102,6 +108,7 @@ fn subcommand_of(name: &str) -> Option<Xtask> {
         "stage-lex" => Some(Xtask::StageLex),
         "stage-dly8" => Some(Xtask::StageDly8),
         "stage-play" => Some(Xtask::StagePlay),
+        "stage-mapping" => Some(Xtask::StageMapping),
         "stage-spectrum" => Some(Xtask::StageSpectrum),
         "stage-eq" => Some(Xtask::StageEq),
         "stage-maximizer" => Some(Xtask::StageMaximizer),
@@ -175,6 +182,7 @@ fn main() -> ExitCode {
         Xtask::StageLex => stage_lex::run(&workspace_root()),
         Xtask::StageDly8 => stage_dly8::run(&workspace_root()),
         Xtask::StagePlay => stage_play::run(&workspace_root()),
+        Xtask::StageMapping => stage_mapping::run(&workspace_root()),
         Xtask::StageSpectrum => stage_spectrum::run(&workspace_root()),
         Xtask::StageEq => stage_eq::run(&workspace_root()),
         Xtask::StageMaximizer => stage_maximizer::run(&workspace_root()),
@@ -414,6 +422,7 @@ fn ci() -> anyhow::Result<()> {
         stage_dly8::run(&root)?;
         stage_play::run(&root)?;
         stage_spectrum::run(&root)?;
+        stage_mapping::run(&root)?;
     }
     e2e::run(&root)?;
     layers()?;
