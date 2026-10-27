@@ -4,9 +4,11 @@
 //! UI、CLI、脚本都用这一个客户端：连 `control.sock`、发一行 JSONL、读一行响应。
 //! 它没有特权，和外部进程走的是完全相同的协议（ADR-0012、ADR-0021）。
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -39,12 +41,33 @@ pub enum ClientError {
     },
 }
 
-/// 控制通道客户端（同步、按行）。
-#[derive(Debug)]
+/// 收到的事件（服务端在变更类命令成功后广播）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    /// 事件名，目前只有 `state.changed`。
+    pub name: String,
+    /// 事件参数原样（`state.changed` 里带 `command`）。
+    pub params: Value,
+}
+
+/// 控制通道客户端。
+///
+/// 读的一半交给后台线程：`call()` 只等与本次 `seq` 匹配的那一行，广播事件则排队
+/// 等 `try_event()` 取走，不会把事件误当响应（ADR-0021 的 JSONL 是双工的）。
 pub struct ControlClient {
-    reader: BufReader<UnixStream>,
     writer: UnixStream,
+    inbox: Receiver<Value>,
+    pending: VecDeque<Value>,
     seq: u64,
+}
+
+impl std::fmt::Debug for ControlClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlClient")
+            .field("seq", &self.seq)
+            .field("pending", &self.pending.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ControlClient {
@@ -55,12 +78,29 @@ impl ControlClient {
             path: path.to_path_buf(),
             source,
         })?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         let writer = stream.try_clone()?;
+        let (sender, inbox) = mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stream);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                    break;
+                };
+                if sender.send(value).is_err() {
+                    break;
+                }
+            }
+        });
         Ok(Self {
-            reader: BufReader::new(stream),
             writer,
+            inbox,
+            pending: VecDeque::new(),
             seq: 0,
         })
     }
@@ -84,35 +124,85 @@ impl ControlClient {
         self.writer.write_all(line.as_bytes())?;
         self.writer.flush()?;
 
-        let mut response = String::new();
-        let read = self.reader.read_line(&mut response)?;
-        if read == 0 {
-            return Err(ClientError::Protocol("服务端关闭了连接".to_owned()));
+        loop {
+            let value = match self.inbox.recv_timeout(Duration::from_secs(5)) {
+                Ok(value) => value,
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(ClientError::Protocol("等待响应超时".to_owned()));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(ClientError::Protocol("服务端关闭了连接".to_owned()));
+                }
+            };
+            if value.get("event").is_some() {
+                self.pending.push_back(value);
+                continue;
+            }
+            if value.get("seq").and_then(Value::as_u64) != Some(self.seq) {
+                continue;
+            }
+            if value.get("ok").and_then(Value::as_bool) == Some(true) {
+                return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+            }
+            let error = value.get("error").cloned().unwrap_or(Value::Null);
+            return Err(ClientError::Remote {
+                code: error
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned(),
+                message: error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("引擎拒绝了这条命令")
+                    .to_owned(),
+            });
         }
-        let value: Value = serde_json::from_str(&response)
-            .map_err(|error| ClientError::Protocol(format!("{error}: {}", response.trim())))?;
+    }
 
-        if value.get("ok").and_then(Value::as_bool) == Some(true) {
-            return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+    /// 取一个已到达的事件（不阻塞）；没有就返回 `None`。
+    pub fn try_event(&mut self) -> Option<Event> {
+        if let Some(value) = self.pending.pop_front() {
+            return Some(to_event(value));
         }
-        let error = value.get("error").cloned().unwrap_or(Value::Null);
-        Err(ClientError::Remote {
-            code: error
-                .get("code")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .to_owned(),
-            message: error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("引擎拒绝了这条命令")
-                .to_owned(),
-        })
+        loop {
+            match self.inbox.try_recv() {
+                Ok(value) if value.get("event").is_some() => return Some(to_event(value)),
+                Ok(value) => self.pending.push_back(value),
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// 等一个事件，超时返回 `None`。
+    pub fn next_event(&mut self, timeout: Duration) -> Option<Event> {
+        if let Some(event) = self.try_event() {
+            return Some(event);
+        }
+        match self.inbox.recv_timeout(timeout) {
+            Ok(value) if value.get("event").is_some() => Some(to_event(value)),
+            Ok(value) => {
+                self.pending.push_back(value);
+                None
+            }
+            Err(_) => None,
+        }
     }
 
     /// 连上就跑一条命令（一次性脚本用）。
     pub fn call_once(id: &str, params: Value) -> Result<Value, ClientError> {
         Self::connect_default()?.call(id, params)
+    }
+}
+
+fn to_event(value: Value) -> Event {
+    Event {
+        name: value
+            .get("event")
+            .and_then(Value::as_str)
+            .unwrap_or("state.changed")
+            .to_owned(),
+        params: value.get("params").cloned().unwrap_or(Value::Null),
     }
 }
 
@@ -163,6 +253,61 @@ mod tests {
             ClientError::Remote { code, .. } => assert_eq!(code, "rejected"),
             other => panic!("期望 Remote，拿到 {other:?}"),
         }
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn state_changes_are_pushed_to_other_clients() {
+        let dir = socket_dir();
+        let path = dir.path().join("control.sock");
+        let server = ControlServer::bind(&path, Engine::new()).expect("bind");
+        let stop = server.stop_flag();
+        let handle = std::thread::spawn(move || server.run());
+
+        let mut writer = ControlClient::connect(&path).expect("connect writer");
+        let mut listener = ControlClient::connect(&path).expect("connect listener");
+        // 先各自跑一次只读命令，确保服务端已经把两条连接注册进广播列表。
+        writer.call("app.status", json!({})).expect("status writer");
+        listener
+            .call("app.status", json!({}))
+            .expect("status listener");
+
+        writer
+            .call("dsp.set_effect", json!({"effect": "bass", "value": 4.0}))
+            .expect("set effect");
+
+        let event = listener
+            .next_event(Duration::from_secs(2))
+            .expect("应该收到 state.changed");
+        assert_eq!(event.name, "state.changed");
+        assert_eq!(event.params["command"], json!("dsp.set_effect"));
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn read_only_commands_do_not_broadcast() {
+        let dir = socket_dir();
+        let path = dir.path().join("control.sock");
+        let server = ControlServer::bind(&path, Engine::new()).expect("bind");
+        let stop = server.stop_flag();
+        let handle = std::thread::spawn(move || server.run());
+
+        let mut writer = ControlClient::connect(&path).expect("connect writer");
+        let mut listener = ControlClient::connect(&path).expect("connect listener");
+        writer.call("app.status", json!({})).expect("status writer");
+        listener
+            .call("app.status", json!({}))
+            .expect("status listener");
+        writer.call("app.status", json!({})).expect("status again");
+
+        assert!(
+            listener.next_event(Duration::from_millis(300)).is_none(),
+            "只读命令不该广播"
+        );
 
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = handle.join();

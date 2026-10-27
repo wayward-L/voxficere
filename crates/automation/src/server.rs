@@ -21,7 +21,8 @@ use crate::handle_line;
 const READ_ONLY: [&str; 3] = ["app.status", "stream.status", "device.list"];
 
 type SharedEngine = Arc<Mutex<Engine>>;
-type SharedClients = Arc<Mutex<Vec<UnixStream>>>;
+type ClientHandle = Arc<Mutex<UnixStream>>;
+type SharedClients = Arc<Mutex<Vec<ClientHandle>>>;
 
 /// 监听控制 socket，直到停止标志被置位。
 pub struct ControlServer {
@@ -70,10 +71,21 @@ impl ControlServer {
         while !self.stop.load(Ordering::Relaxed) {
             match self.listener.accept() {
                 Ok((stream, _)) => {
+                    // 广播要能写同一个 socket，所以注册的是写半边的共享句柄。
+                    let Ok(write_half) = stream.try_clone() else {
+                        continue;
+                    };
+                    let handle: ClientHandle = Arc::new(Mutex::new(write_half));
+                    if let Ok(mut clients) = self.clients.lock() {
+                        clients.push(handle.clone());
+                    }
                     let engine = self.engine.clone();
                     let clients = self.clients.clone();
                     let stop = self.stop.clone();
-                    std::thread::spawn(move || serve_client(engine, clients, stop, stream));
+                    std::thread::spawn(move || {
+                        serve_client(engine, clients.clone(), stop, stream, handle.clone());
+                        unregister(&clients, &handle);
+                    });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(20));
@@ -86,16 +98,19 @@ impl ControlServer {
     }
 }
 
+fn unregister(clients: &SharedClients, handle: &ClientHandle) {
+    if let Ok(mut clients) = clients.lock() {
+        clients.retain(|client| !Arc::ptr_eq(client, handle));
+    }
+}
+
 fn serve_client(
     engine: SharedEngine,
     clients: SharedClients,
     stop: Arc<AtomicBool>,
     stream: UnixStream,
+    handle: ClientHandle,
 ) {
-    let Ok(writer) = stream.try_clone() else {
-        return;
-    };
-    let mut writer = writer;
     let mut reader = BufReader::new(stream);
 
     loop {
@@ -125,7 +140,13 @@ fn serve_client(
             .and_then(|value| value.get("ok").and_then(Value::as_bool))
             .unwrap_or(false);
 
-        if writer.write_all(response.as_bytes()).is_err() || writer.flush().is_err() {
+        let written = match handle.lock() {
+            Ok(mut writer) => {
+                writer.write_all(response.as_bytes()).is_ok() && writer.flush().is_ok()
+            }
+            Err(_) => false,
+        };
+        if !written {
             return;
         }
 
@@ -152,7 +173,10 @@ fn broadcast(clients: &SharedClients, command: &str) {
     let Ok(mut guard) = clients.lock() else {
         return;
     };
-    guard.retain_mut(|client| client.write_all(line.as_bytes()).is_ok() && client.flush().is_ok());
+    guard.retain_mut(|client| match client.lock() {
+        Ok(mut stream) => stream.write_all(line.as_bytes()).is_ok() && stream.flush().is_ok(),
+        Err(_) => false,
+    });
 }
 
 #[cfg(test)]

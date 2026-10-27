@@ -15,7 +15,11 @@ use crate::state::{self, Command, EngineSnapshot};
 use crate::{APP_NAME, Tokens};
 
 /// 轮询间隔。
-const POLL_INTERVAL: Duration = Duration::from_millis(300);
+/// 状态兜底轮询；正常情况下事件会先把界面叫醒。
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// 收事件的重绘节奏（事件只在重绘时才被读到）。
+const REPAINT_INTERVAL: Duration = Duration::from_millis(250);
 
 /// 主窗口应用。
 pub struct VoxficereApp {
@@ -85,6 +89,20 @@ impl VoxficereApp {
         self.last_poll = Instant::now();
     }
 
+    /// 把服务端推过来的 `state.changed` 事件吃掉；有事件就立刻拉一次状态。
+    fn drain_events(&mut self) -> bool {
+        let Some(client) = self.client.as_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        while let Some(event) = client.try_event() {
+            if event.name == "state.changed" {
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn refresh_presets(&mut self) {
         if let Some(result) = self.call(state::list_presets()) {
             self.presets = result
@@ -111,10 +129,11 @@ impl Default for VoxficereApp {
 impl eframe::App for VoxficereApp {
     fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         context.set_visuals(visuals(self.tokens));
-        if self.last_poll.elapsed() >= POLL_INTERVAL {
+        if self.drain_events() || self.last_poll.elapsed() >= POLL_INTERVAL {
             self.poll();
         }
-        context.request_repaint_after(POLL_INTERVAL);
+        // 事件是推着来的，比较频繁地重绘一次窗口去收事件；状态兜底轮询慢一些。
+        context.request_repaint_after(REPAINT_INTERVAL);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

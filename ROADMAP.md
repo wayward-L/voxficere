@@ -59,7 +59,7 @@ bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stag
 - [x] egui 主界面骨架：顶栏（电源/EQ/预设）、左侧预设列表、中间五个效果滑块 +
       主增益/平衡/电平、右侧 EQ（段数 + 每段频率/增益）
 - [ ] 托盘（ksni）、全局热键（X11 `x11rb` / Wayland portal）
-- [ ] 事件订阅（`state.changed` 推送，当前是 200 ms 轮询兜底）
+- [x] 事件订阅（`state.changed` 推送；UI 收到事件立刻刷新，2 秒轮询只作兜底）
 - [ ] `egui_kittest` 布局快照
 
 主界面走的是与 CLI 完全相同的 Unix socket 命令通道，UI 线程没有特权（ADR-0023）。
