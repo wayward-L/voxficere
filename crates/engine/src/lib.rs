@@ -113,6 +113,7 @@ impl Engine {
                 Ok(json!({
                     "directory": dir.display().to_string(),
                     "presets": self.preset_names(&dir),
+                    "builtin": voxficere_format::builtin_names(),
                 }))
             }
             "preset.save" => {
@@ -129,6 +130,23 @@ impl Engine {
                 let args: PresetName = parse(params)?;
                 let dir = self.presets_dir()?;
                 let path = preset_path(&dir, &args.name)?;
+                if !path.is_file()
+                    && let Some(builtin) = voxficere_format::builtin(&args.name)
+                {
+                    let fac = builtin
+                        .parse()
+                        .map_err(|error| CommandError::Rejected(error.to_string()))?;
+                    let applied = fac.apply_to(&self.settings);
+                    self.update(|settings| {
+                        *settings = applied.clone();
+                        Some(())
+                    })?;
+                    return Ok(json!({
+                        "name": builtin.name,
+                        "kind": "builtin",
+                        "revision": self.revision,
+                    }));
+                }
                 let preset = voxficere_format::load_preset(&path)
                     .map_err(|error| CommandError::Rejected(error.to_string()))?;
                 let device = self.settings.output_device.clone();
@@ -746,6 +764,51 @@ mod tests {
             .execute("preset.load", json!({"name": "night"}))
             .unwrap();
         assert!((engine.settings().effects.get(Effect::Bass) - 8.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn preset_list_exposes_builtins() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = Engine::new();
+        engine.set_presets_dir(dir.path());
+
+        let listed = engine.execute("preset.list", json!({})).unwrap();
+        assert!(listed["presets"].as_array().unwrap().is_empty());
+        let builtin = listed["builtin"].as_array().unwrap();
+        assert_eq!(builtin.len(), 12);
+        assert!(builtin.iter().any(|name| name == "Jazz"));
+    }
+
+    #[test]
+    fn preset_load_falls_back_to_builtin() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = Engine::new();
+        engine.set_presets_dir(dir.path());
+
+        let loaded = engine
+            .execute("preset.load", json!({ "name": "Jazz" }))
+            .unwrap();
+        assert_eq!(loaded["kind"], json!("builtin"));
+        assert!((engine.settings().effects.get(Effect::Fidelity) - 5.0).abs() < 1e-6);
+        assert!((engine.settings().effects.get(Effect::Surround) - 2.0).abs() < 1e-6);
+        assert!((engine.settings().effects.get(Effect::Bass) - 6.0).abs() < 1e-6);
+
+        // 名字大小写不敏感，与 UI/CLI 输入习惯一致。
+        engine
+            .execute("preset.load", json!({ "name": "trap" }))
+            .unwrap();
+    }
+
+    #[test]
+    fn preset_load_unknown_name_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = Engine::new();
+        engine.set_presets_dir(dir.path());
+
+        let error = engine
+            .execute("preset.load", json!({ "name": "不存在" }))
+            .unwrap_err();
+        assert_eq!(error.code(), "rejected");
     }
 
     #[test]

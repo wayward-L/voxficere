@@ -20,7 +20,18 @@
 | --- | --- | --- | --- |
 | `assets/icons/` | fxsound-app `fxsound/Images/` | AGPL-3.0-or-later | SVG 图标（M4 引入） |
 | `assets/strings/` | fxsound-app `Resources/Strings/` | AGPL-3.0-or-later | 29 语言文案；v1 只启用中英（M5） |
-| `assets/presets/` | fxsound-app `Resources/Presets/Bonus/` | AGPL-3.0-or-later | 12 个内置 `.fac` 预设，编译进二进制（M5） |
+| `assets/presets/bonus/70's.fac` | fxsound-app `Resources/Presets/Bonus/70's.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
+| `assets/presets/bonus/80's.fac` | fxsound-app `Resources/Presets/Bonus/80's.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
+| `assets/presets/bonus/Alternative Rock.fac` | fxsound-app `Resources/Presets/Bonus/Alternative Rock.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
+| `assets/presets/bonus/Classic Rock.fac` | fxsound-app `Resources/Presets/Bonus/Classic Rock.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
+| `assets/presets/bonus/Classical.fac` | fxsound-app `Resources/Presets/Bonus/Classical.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
+| `assets/presets/bonus/Jazz.fac` | fxsound-app `Resources/Presets/Bonus/Jazz.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
+| `assets/presets/bonus/Metal.fac` | fxsound-app `Resources/Presets/Bonus/Metal.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
+| `assets/presets/bonus/Modern Country.fac` | fxsound-app `Resources/Presets/Bonus/Modern Country.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
+| `assets/presets/bonus/Modern Rock.fac` | fxsound-app `Resources/Presets/Bonus/Modern Rock.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
+| `assets/presets/bonus/Pop.fac` | fxsound-app `Resources/Presets/Bonus/Pop.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
+| `assets/presets/bonus/R&B.fac` | fxsound-app `Resources/Presets/Bonus/R&B.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
+| `assets/presets/bonus/Trap.fac` | fxsound-app `Resources/Presets/Bonus/Trap.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
 
 ## 字体
 

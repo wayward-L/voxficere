@@ -157,20 +157,36 @@ impl VoxficereApp {
     }
 
     fn refresh_presets(&mut self) {
-        if let Some(result) = self.call(state::list_presets()) {
-            self.presets = result
-                .get("presets")
-                .and_then(Value::as_array)
-                .map(|names| {
-                    names
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
+        let Some(result) = self.call(state::list_presets()) else {
+            return;
+        };
+        let mut names = collect_names(&result, "presets");
+        // 同名时用户预设优先：它才是 `preset.load` 真正加载的那个。
+        for name in collect_names(&result, "builtin") {
+            if !names
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&name))
+            {
+                names.push(name);
+            }
         }
+        self.presets = names;
     }
+}
+
+/// 从 `preset.list` 的结果里取一组名字。
+fn collect_names(result: &Value, key: &str) -> Vec<String> {
+    result
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl Default for VoxficereApp {

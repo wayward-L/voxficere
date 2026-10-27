@@ -312,5 +312,7 @@ mod tests {
     }
 }
 
+pub mod builtin;
 pub mod fac;
+pub use builtin::{BUILTIN_PRESETS, BuiltinPreset, builtin, builtin_names};
 pub use fac::{FacBand, FacPreset, parse_fac, to_fac};
