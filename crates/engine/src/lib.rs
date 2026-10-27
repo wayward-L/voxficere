@@ -30,6 +30,10 @@ pub struct Engine {
     commands: Option<Arc<CommandQueue>>,
     /// 预设目录覆盖（测试用；`None` 走 `$XDG_DATA_HOME/voxficere/presets`）。
     presets_dir: Option<std::path::PathBuf>,
+    /// 配置文件路径（`None` 表示不落盘，测试与 `--headless --duration` 用）。
+    config_path: Option<std::path::PathBuf>,
+    /// 设置自上次写盘后有没有变过。
+    dirty: bool,
 }
 
 impl Default for Engine {
@@ -48,6 +52,8 @@ impl Engine {
             devices: Vec::new(),
             commands: None,
             presets_dir: None,
+            config_path: None,
+            dirty: false,
         }
     }
 
@@ -63,6 +69,8 @@ impl Engine {
             devices: Vec::new(),
             commands: None,
             presets_dir: None,
+            config_path: None,
+            dirty: true,
         })
     }
 
@@ -365,8 +373,53 @@ impl Engine {
             .map_err(|error| CommandError::Rejected(error.to_string()))?;
         self.settings = candidate;
         self.revision = self.revision.saturating_add(1);
+        self.dirty = true;
         self.sync_commands();
         Ok(())
+    }
+
+    /// 指定配置文件路径（`None` = 不落盘）。
+    pub fn set_config_path(&mut self, path: Option<std::path::PathBuf>) {
+        self.config_path = path;
+    }
+
+    /// 配置文件路径。
+    pub fn config_path(&self) -> Option<&std::path::Path> {
+        self.config_path.as_deref()
+    }
+
+    /// 从配置读设置；任何问题都回落默认值并返回来源说明。
+    ///
+    /// 启动时调一次。损坏的配置不会中断启动，只会在日志里留一句原因。
+    pub fn load_config(&mut self) -> voxficere_format::ConfigSource {
+        let Some(path) = self.config_path.clone() else {
+            return voxficere_format::ConfigSource::Fresh;
+        };
+        let (settings, source) = voxficere_format::load_or_default(&path);
+        self.settings = settings;
+        self.revision = self.revision.saturating_add(1);
+        self.dirty = source.is_default();
+        self.sync_commands();
+        source
+    }
+
+    /// 有改动就把设置写回配置文件；返回是否真的写了。
+    pub fn save_config_if_dirty(&mut self) -> Result<bool, String> {
+        if !self.dirty {
+            return Ok(false);
+        }
+        let Some(path) = self.config_path.clone() else {
+            return Ok(false);
+        };
+        let config = voxficere_format::Config::new(self.settings.clone());
+        if let Some(parent) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            return Err(format!("创建配置目录 {} 失败：{error}", parent.display()));
+        }
+        voxficere_format::save_config(&path, &config).map_err(|error| error.to_string())?;
+        self.dirty = false;
+        Ok(true)
     }
 
     /// 覆盖预设目录（测试用）。
@@ -809,6 +862,60 @@ mod tests {
             .execute("preset.load", json!({ "name": "不存在" }))
             .unwrap_err();
         assert_eq!(error.code(), "rejected");
+    }
+
+    #[test]
+    fn config_round_trips_through_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+
+        let mut engine = Engine::new();
+        engine.set_config_path(Some(path.clone()));
+        engine
+            .execute("dsp.set_effect", json!({ "effect": "bass", "value": 7.5 }))
+            .unwrap();
+        engine
+            .execute("dsp.set_master_gain", json!({ "db": 3.0 }))
+            .unwrap();
+        assert!(engine.save_config_if_dirty().unwrap());
+        assert!(
+            !engine.save_config_if_dirty().unwrap(),
+            "没有改动就不该再写"
+        );
+
+        let mut restored = Engine::new();
+        restored.set_config_path(Some(path));
+        assert_eq!(
+            restored.load_config(),
+            voxficere_format::ConfigSource::Loaded
+        );
+        assert!((restored.settings().effects.get(Effect::Bass) - 7.5).abs() < 1e-6);
+        assert!((restored.settings().master_gain_db - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn broken_config_recovers_to_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "schema = 1\nsettings = nope").unwrap();
+
+        let mut engine = Engine::new();
+        engine.set_config_path(Some(path));
+        let source = engine.load_config();
+        assert!(matches!(
+            source,
+            voxficere_format::ConfigSource::Recovered(_)
+        ));
+        assert_eq!(engine.settings(), &Settings::default());
+    }
+
+    #[test]
+    fn saving_without_a_config_path_is_a_no_op() {
+        let mut engine = Engine::new();
+        engine
+            .execute("dsp.set_effect", json!({ "effect": "bass", "value": 4.0 }))
+            .unwrap();
+        assert!(!engine.save_config_if_dirty().unwrap());
     }
 
     #[test]

@@ -75,7 +75,8 @@ bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stag
 - [x] 内置 12 个 Bonus 预设（`assets/presets/bonus/*.fac` 原文经 `include_str!`
       编进 `voxficere-format`；`preset.list` 返回 `builtin`，`preset.load` 找不到
       用户预耗时回落到内置同名预设，大小写不敏感）
-- [ ] 设置持久化（配置/状态分 XDG 目录，原子写，损坏回落默认）
+- [x] 设置持久化（`config.toml` 走脏标记 + 2 秒节流 + 退出补写；损坏回落默认，
+      见 ADR-0027）
 - [ ] 首次启动套用默认预设（与「开箱该不该直接开 Fidelity」一起定）
 - [ ] 中英文案（`assets/strings/` 只启用 zh_CN/en_US）
 - [ ] `.deb` 打包 + 开机自启（用户级 `.config/autostart` 覆盖）

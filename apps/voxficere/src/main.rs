@@ -94,6 +94,13 @@ fn run() -> anyhow::Result<ExitCode> {
     let matches = cli().get_matches();
     let headless = matches.get_flag("headless");
     let mut engine = Engine::new();
+    // 配置路径拿不到（例如没有 HOME）不算错误：此时设置只活在内存里。
+    match voxficere_format::paths::config_file() {
+        Ok(path) => engine.set_config_path(Some(path)),
+        Err(error) => eprintln!("{APP_NAME}: 定位配置目录失败（设置不会持久化）：{error}"),
+    }
+    let config_source = engine.load_config();
+    eprintln!("{APP_NAME}: {}", config_source.describe());
 
     if let Some(raw) = matches.get_one::<String>("command") {
         // 有实例在跑就转发过去；没有才就地执行（M0 起的老行为）。
@@ -225,6 +232,23 @@ fn run() -> anyhow::Result<ExitCode> {
     };
     let tray_for_loop = tray_handle.clone();
 
+    // 设置落盘：控制通道写一次、这里隔 2 秒存一次，避免每条命令都碰磁盘。
+    let saver = {
+        let engine_for_saver = Arc::clone(&engine_handle);
+        let stop_for_saver = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !stop_for_saver.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(2000));
+                let Ok(mut engine) = engine_for_saver.try_lock() else {
+                    continue;
+                };
+                if let Err(error) = engine.save_config_if_dirty() {
+                    eprintln!("{APP_NAME}: 保存设置失败：{error}");
+                }
+            }
+        })
+    };
+
     graph.run_until_with(deadline, || {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return false;
@@ -239,9 +263,21 @@ fn run() -> anyhow::Result<ExitCode> {
         true
     });
 
+    // 落盘线程靠这个 flag 退出：`--duration` 到时 `run_until_with` 只是返回，
+    // 不会替我们置位，所以这里必须显式停一下，否则 join 会一直等。
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+
     if let Some(handle) = ui_thread {
         let _ = handle.join();
     }
+
+    // 退出前把最后一次改动落盘（常驻模式尤其重要）。
+    if let Ok(mut engine) = engine_handle.try_lock()
+        && let Err(error) = engine.save_config_if_dirty()
+    {
+        eprintln!("{APP_NAME}: 退出时保存设置失败：{error}");
+    }
+    let _ = saver.join();
 
     if let Err(error) = clear_audio_state() {
         eprintln!("{APP_NAME}: 清理运行状态失败：{error}");

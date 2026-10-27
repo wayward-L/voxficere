@@ -235,10 +235,10 @@ pub enum FormatError {
         source: io::Error,
     },
     /// TOML 解析失败。
-    #[error("预设解析失败: {0}")]
+    #[error("TOML 解析失败: {0}")]
     Parse(#[from] toml::de::Error),
     /// TOML 序列化失败。
-    #[error("预设序列化失败: {0}")]
+    #[error("TOML 序列化失败: {0}")]
     Serialize(#[from] toml::ser::Error),
     /// schema 版本不认识。
     #[error("预设 schema 版本 {found} 不受支持（本版本只认 {supported}）")]
@@ -313,6 +313,8 @@ mod tests {
 }
 
 pub mod builtin;
+pub mod config;
 pub mod fac;
 pub use builtin::{BUILTIN_PRESETS, BuiltinPreset, builtin, builtin_names};
+pub use config::{Config, ConfigSource, load_config, load_or_default, save_config};
 pub use fac::{FacBand, FacPreset, parse_fac, to_fac};

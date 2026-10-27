@@ -82,7 +82,7 @@ UI、CLI、控制通道、将来的 MCP 都是它的客户端。
 
 | 内容 | 路径 | 格式 |
 | --- | --- | --- |
-| 配置 | `$XDG_CONFIG_HOME/voxficere/config.toml` | TOML，带 `schema` 版本 |
+| 配置 | `$XDG_CONFIG_HOME/voxficere/config.toml` | TOML，带 `schema` 版本；只存用户意图，损坏即回落默认（ADR-0027） |
 | 易变状态 | `$XDG_STATE_HOME/voxficere/state.toml` | TOML（上次设备、窗口位置、统计） |
 | 用户预设 | `$XDG_DATA_HOME/voxficere/presets/*.vxf` | TOML，带 `schema` 版本 |
 | 内置预设 | 编译进二进制 | 12 个 Bonus `.fac` 转换后的 `.vxf` |

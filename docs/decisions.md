@@ -312,3 +312,26 @@ X11/Wayland 会话再补 `Harness::snapshot`，测试文件与 harness 构造可
 **代价**：热键只覆盖 X11；Wayland 需要 xdg-desktop-portal 的 `GlobalShortcuts`，等有
 Wayland 会话时单独做，并在 `HotkeyError::UnsupportedSession` 分支里提示。托盘图标目前用
 主题图标名 `audio-volume-high`，自绘图标放 M5 的资产登记里一起做。
+
+## ADR-0027：配置用脏标记 + 2 秒节流落盘，损坏即回落默认
+
+**背景**：M5 需要「设置持久化」，且验收要求「损坏配置不崩且回落默认」。控制通道与
+UI 都是潜在写入方，逐条命令写盘会让每条 `dsp.set_*` 都碰一次磁盘（音频参数的拖拽
+是高频操作）。
+
+**决定**：
+
+- 配置内容只有「用户意图」：效果档位、EQ、主增益/平衡/音量均衡、`power`、输出设备。
+  运行状态（上次接管的默认 sink、pid、统计）留在 `state.toml`，由 M1 的崩溃恢复逻辑
+  独占，两者不混（混在一起会让「崩溃恢复」和「用户设置」互相破坏）。
+- `Engine` 只记 `dirty`：`update()` 成功改状态就置位，不自己写盘。
+- 写盘时机有两个：控制通道的命令处理完之后、以及应用主循环里每 2 秒一次的落盘线程；
+  退出前再补一次。写入沿用 `atomic_write`（临时文件 + rename），不会留下半截文件。
+- 读取永不失败：文件不存在 → `ConfigSource::Fresh`（默认值）；解析失败、schema 不认、
+  字段越界 → `ConfigSource::Recovered(原因)` + 默认值。`--command` 这条一次性路径也会
+  读配置，否则 `voxficere --command` 看到的状态和常驻实例不一致。
+- `#[serde(deny_unknown_fields)]`：多出来的字段直接判为损坏，而不是静默忽略——静默忽略
+  会让人以为设置生效了。
+
+**被否的方案**：每次命令都同步写盘（拖拽时 IO 抖动）；用文件 mtime 判断是否需要写
+（跨秒精度不够，且 `atomic_write` 会刷新 mtime）；把配置塞进 `state.toml`（见上）。
