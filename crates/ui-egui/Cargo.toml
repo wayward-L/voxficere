@@ -22,3 +22,6 @@ features = ["default_fonts"]
 version = "0.36.2"
 default-features = false
 features = ["default_fonts", "glow", "wayland", "x11"]
+
+[dev-dependencies]
+egui_kittest = { version = "0.36.2", features = ["eframe"] }
