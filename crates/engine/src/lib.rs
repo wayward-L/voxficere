@@ -28,6 +28,8 @@ pub struct Engine {
     devices: Vec<DeviceInfo>,
     /// 往音频线程下达参数的队列（M3 接入；`None` 表示当前没有活着的音频图）。
     commands: Option<Arc<CommandQueue>>,
+    /// 预设目录覆盖（测试用；`None` 走 `$XDG_DATA_HOME/voxficere/presets`）。
+    presets_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for Engine {
@@ -45,6 +47,7 @@ impl Engine {
             stats: StreamStats::default(),
             devices: Vec::new(),
             commands: None,
+            presets_dir: None,
         }
     }
 
@@ -59,6 +62,7 @@ impl Engine {
             stats: StreamStats::default(),
             devices: Vec::new(),
             commands: None,
+            presets_dir: None,
         })
     }
 
@@ -103,6 +107,69 @@ impl Engine {
                     Some(())
                 })?;
                 Ok(self.devices_json())
+            }
+            "preset.list" => {
+                let dir = self.presets_dir()?;
+                Ok(json!({
+                    "directory": dir.display().to_string(),
+                    "presets": self.preset_names(&dir),
+                }))
+            }
+            "preset.save" => {
+                let args: PresetName = parse(params)?;
+                let dir = self.presets_dir()?;
+                let path = preset_path(&dir, &args.name)?;
+                let preset =
+                    voxficere_format::Preset::new(args.name.clone(), self.settings.clone());
+                voxficere_format::save_preset(&path, &preset)
+                    .map_err(|error| CommandError::Rejected(error.to_string()))?;
+                Ok(json!({ "name": args.name, "path": path.display().to_string() }))
+            }
+            "preset.load" => {
+                let args: PresetName = parse(params)?;
+                let dir = self.presets_dir()?;
+                let path = preset_path(&dir, &args.name)?;
+                let preset = voxficere_format::load_preset(&path)
+                    .map_err(|error| CommandError::Rejected(error.to_string()))?;
+                let device = self.settings.output_device.clone();
+                self.update(|settings| {
+                    *settings = preset.settings.clone();
+                    // 预设不携带「这台机器该输出到哪」，保留当前选择。
+                    settings.output_device = device.clone();
+                    Some(())
+                })?;
+                Ok(json!({ "name": args.name, "revision": self.revision }))
+            }
+            "preset.import_fac" => {
+                let args: PresetPath = parse(params)?;
+                let text = std::fs::read_to_string(&args.path).map_err(|error| {
+                    CommandError::Rejected(format!("读不了 {}: {error}", args.path))
+                })?;
+                let fac = voxficere_format::fac::parse_fac(&text)
+                    .map_err(|error| CommandError::Rejected(error.to_string()))?;
+                let applied = fac.apply_to(&self.settings);
+                self.update(|settings| {
+                    *settings = applied.clone();
+                    Some(())
+                })?;
+                Ok(json!({
+                    "name": fac.name,
+                    "bands": fac.bands.len(),
+                    "revision": self.revision,
+                }))
+            }
+            "preset.export_fac" => {
+                let args: PresetPath = parse(params)?;
+                let name = std::path::Path::new(&args.path)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("voxficere")
+                    .to_owned();
+                let fac = voxficere_format::fac::FacPreset::from_settings(name, &self.settings);
+                let text = voxficere_format::fac::to_fac(&fac);
+                voxficere_format::atomic_write(std::path::Path::new(&args.path), text.as_bytes())
+                    .map_err(|error| CommandError::Rejected(error.to_string()))?;
+                Ok(json!({ "path": args.path, "bands": fac.bands.len() }))
             }
             "dsp.set_power" => {
                 let args: SetPower = parse(params)?;
@@ -248,6 +315,19 @@ impl Engine {
         Ok(())
     }
 
+    /// 覆盖预设目录（测试用）。
+    pub fn set_presets_dir(&mut self, dir: impl Into<std::path::PathBuf>) {
+        self.presets_dir = Some(dir.into());
+    }
+
+    fn presets_dir(&self) -> Result<std::path::PathBuf, CommandError> {
+        match &self.presets_dir {
+            Some(dir) => Ok(dir.clone()),
+            None => voxficere_format::paths::presets_dir()
+                .map_err(|error| CommandError::Rejected(error.to_string())),
+        }
+    }
+
     /// 接上音频图的参数队列（启动时由 `apps/voxficere` 调用）。
     pub fn set_command_queue(&mut self, commands: Arc<CommandQueue>) {
         self.commands = Some(commands);
@@ -258,6 +338,26 @@ impl Engine {
     ///
     /// 队列是「丢了就丢了」的语义（满则丢），所以这里只在状态真的变化时推；
     /// 推失败（队列满）不影响控制面的返回值——下一次改状态会再推一遍。
+    /// 列出预设目录里的 `.vxf` 名字（按名字排序）。
+    fn preset_names(&self, dir: &std::path::Path) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "vxf"))
+            .filter_map(|entry| {
+                entry
+                    .path()
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(str::to_owned)
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
     fn sync_commands(&self) {
         let Some(commands) = self.commands.as_ref() else {
             return;
@@ -293,6 +393,30 @@ impl Engine {
     pub fn set_stats(&mut self, stats: StreamStats) {
         self.stats = stats;
     }
+}
+
+/// 预设命令的通用参数。
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresetName {
+    name: String,
+}
+
+/// 以路径为参数的命令（`.fac` 导入/导出）。
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresetPath {
+    path: String,
+}
+
+/// 预设名只能是单层文件名，防止 `../` 越出预设目录。
+fn preset_path(dir: &std::path::Path, name: &str) -> Result<std::path::PathBuf, CommandError> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        return Err(CommandError::Rejected(format!(
+            "预设名 {name} 不合法：不能为空、不能包含路径分隔符"
+        )));
+    }
+    Ok(dir.join(format!("{name}.vxf")))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, CommandError> {
@@ -554,5 +678,79 @@ mod tests {
         let status = engine.execute("app.status", json!({})).unwrap();
         assert_eq!(status["num_bands"], json!(10));
         assert!(limits()["num_bands"].is_array());
+    }
+
+    #[test]
+    fn presets_round_trip_through_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = Engine::new();
+        engine.set_presets_dir(dir.path());
+
+        engine
+            .execute("dsp.set_effect", json!({"effect": "bass", "value": 8.0}))
+            .unwrap();
+        let saved = engine
+            .execute("preset.save", json!({"name": "night"}))
+            .unwrap();
+        assert!(saved["path"].as_str().unwrap().ends_with("night.vxf"));
+
+        let listed = engine.execute("preset.list", json!({})).unwrap();
+        assert_eq!(listed["presets"], json!(["night"]));
+
+        engine
+            .execute("dsp.set_effect", json!({"effect": "bass", "value": 1.0}))
+            .unwrap();
+        engine
+            .execute("preset.load", json!({"name": "night"}))
+            .unwrap();
+        assert!((engine.settings().effects.get(Effect::Bass) - 8.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn preset_name_cannot_escape_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = Engine::new();
+        engine.set_presets_dir(dir.path());
+
+        for name in ["../evil", "a/b", "", ".."] {
+            let error = engine
+                .execute("preset.save", json!({ "name": name }))
+                .unwrap_err();
+            assert_eq!(error.code(), "rejected", "名字 {name:?} 应该被拒绝");
+        }
+    }
+
+    #[test]
+    fn fac_import_and_export_round_trip() {
+        const SAMPLE: &str = "CLASS1 : Effect Type\n9: Version\nJazz\n0: Double Params Flag\n1: Total number of elements\n50: Main 0\n20: Main 1\n0: Main 2\n0: Main 3\n60: Main 4\n60: Main 5\n10: Number of EQ Bands\n1: On/Off Flag\nBand 1\n   62.5: CF\n   4.5: Boost/Cut\n";
+
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("Jazz.fac");
+        std::fs::write(&input, SAMPLE).unwrap();
+
+        let mut engine = Engine::new();
+        let result = engine
+            .execute(
+                "preset.import_fac",
+                json!({ "path": input.display().to_string() }),
+            )
+            .unwrap();
+        assert_eq!(result["name"], json!("Jazz"));
+        assert!((engine.settings().effects.get(Effect::Surround) - 2.0).abs() < 1e-6);
+        assert!((engine.settings().effects.get(Effect::Bass) - 6.0).abs() < 1e-6);
+        assert!((engine.settings().eq.bands[0].frequency_hz - 62.5).abs() < 1e-4);
+        assert!((engine.settings().eq.bands[0].gain_db - 4.5).abs() < 1e-3);
+
+        let output = dir.path().join("exported.fac");
+        engine
+            .execute(
+                "preset.export_fac",
+                json!({ "path": output.display().to_string() }),
+            )
+            .unwrap();
+        let text = std::fs::read_to_string(&output).unwrap();
+        let reparsed = voxficere_format::fac::parse_fac(&text).unwrap();
+        assert_eq!(reparsed.eq_on, engine.settings().eq.on);
+        assert!((reparsed.effects[5] - 6.0).abs() < 1e-3);
     }
 }

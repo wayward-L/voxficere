@@ -311,3 +311,6 @@ mod tests {
         assert_eq!(entries.len(), 1, "只应留下目标文件本身");
     }
 }
+
+pub mod fac;
+pub use fac::{FacBand, FacPreset, parse_fac, to_fac};

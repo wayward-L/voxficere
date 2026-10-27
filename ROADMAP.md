@@ -41,8 +41,11 @@
 bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stage-mapping`，
 640 项量化表 + 1536 项 boost/cut 系数全一致）；映射已接进音频路径——`Processor`（EQ+Play）
 跑在 PipeWire 播放回调里，engine 每次状态变化把整份参数经无锁队列 `CommandQueue`
-推给音频线程（`cargo xtask e2e` 仍然通过）。下一步是控制通道。控制通道（`$XDG_RUNTIME_DIR/voxficere/control.sock`，JSONL 双工，0600）、命令注册表、
-`voxficere-cli`；UI 与 CLI 走完全相同的命令路径。
+推给音频线程（`cargo xtask e2e` 仍然通过）。控制通道已打通（`$XDG_RUNTIME_DIR/voxficere/control.sock`，JSONL 双工，0600，变更广播
+`state.changed`，`app.quit` 收尾；`voxficere --command` 会优先转发给正在运行的实例），
+`voxficere-cli` 是同一个协议的真客户端。预设持久化也已接进命令层：`preset.save`/`preset.load`
+写读原生 `.vxf`，`preset.import_fac`/`preset.export_fac` 与上游 `.fac` 互通（段数不匹配时
+保留当前段数、只搬能对上的前 N 段，见 ADR-0022）。
 
 验收：集成测试覆盖全部命令；状态变更事件可订阅；非法参数返回结构化错误而不 panic。
 
@@ -56,7 +59,7 @@ egui 面板（单一主界面）、托盘（ksni）、全局热键（X11 `x11rb`
 
 ### M5 — 预设与交付
 
-`.vxf` 原生预设、`.fac` 导入/导出、内置 12 个 Bonus 预设、设置持久化（配置/状态分
+内置 12 个 Bonus 预设（从 FxSound 的 `.fac` 导入）、设置持久化（配置/状态分
 XDG 目录）、中英文案、`.deb` 打包、开机自启（用户级覆盖）。
 
 验收：预设往返不丢字段；损坏配置不崩且回落默认；`.deb` 安装/卸载干净。
