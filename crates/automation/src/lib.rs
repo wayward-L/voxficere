@@ -12,7 +12,9 @@
 //! {"seq":1,"ok":false,"error":{"code":"rejected","message":"..."}}
 //! ```
 
+pub mod client;
 pub mod server;
+pub use client::{ClientError, ControlClient};
 pub use server::ControlServer;
 
 use serde::{Deserialize, Serialize};

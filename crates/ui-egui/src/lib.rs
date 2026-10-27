@@ -6,6 +6,14 @@
 //!
 //! M0 只有主题令牌；窗口、托盘、热键在 M4 落地。
 
+use eframe::egui;
+
+pub mod app;
+pub mod state;
+
+pub use app::VoxficereApp;
+pub use state::{Command, EngineSnapshot};
+
 /// 窗口标题与托盘名（产品显示名，全小写）。
 pub const APP_NAME: &str = "voxficere";
 
@@ -56,6 +64,25 @@ pub enum Page {
     /// 效果与 EQ。
     #[default]
     Main,
+}
+
+/// 打开主窗口（阻塞到窗口关闭）。
+///
+/// # Errors
+/// 窗口系统不可用（无显示、GL 初始化失败等）时返回 eframe 的错误。
+pub fn run() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([980.0, 660.0])
+            .with_min_inner_size([720.0, 480.0])
+            .with_title(APP_NAME),
+        ..Default::default()
+    };
+    eframe::run_native(
+        APP_NAME,
+        options,
+        Box::new(|_context| Ok(Box::new(VoxficereApp::new()))),
+    )
 }
 
 #[cfg(test)]

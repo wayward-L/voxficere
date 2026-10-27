@@ -149,10 +149,6 @@ fn run() -> anyhow::Result<ExitCode> {
             .target_sink()
             .unwrap_or_else(|| "系统默认设备".to_owned())
     );
-    if !headless {
-        eprintln!("{APP_NAME}: UI 尚未实现（M4），当前仅音频图模式");
-    }
-
     report_devices(&mut engine);
 
     let socket = voxficere_format::paths::control_socket()?;
@@ -166,6 +162,19 @@ fn run() -> anyhow::Result<ExitCode> {
         }
     });
 
+    let ui_thread = if !headless && deadline.is_none() {
+        eprintln!("{APP_NAME}: 打开主窗口（关闭窗口即退出）");
+        let stop_for_ui = Arc::clone(&stop);
+        Some(std::thread::spawn(move || {
+            if let Err(error) = voxficere_ui_egui::run() {
+                eprintln!("{APP_NAME}: 主窗口不可用：{error}");
+            }
+            stop_for_ui.store(true, std::sync::atomic::Ordering::Relaxed);
+        }))
+    } else {
+        None
+    };
+
     graph.run_until_with(deadline, || {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return false;
@@ -176,6 +185,10 @@ fn run() -> anyhow::Result<ExitCode> {
         }
         true
     });
+
+    if let Some(handle) = ui_thread {
+        let _ = handle.join();
+    }
 
     if let Err(error) = clear_audio_state() {
         eprintln!("{APP_NAME}: 清理运行状态失败：{error}");

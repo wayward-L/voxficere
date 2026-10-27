@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! egui 主界面。
+//!
+//! 薄客户端：所有操作都翻译成控制通道命令（[`crate::state`]），渲染只读本地快照。
+//! 没有 `/dev` 服务端时也要能启动，只是把错误显示出来而不是崩掉。
+
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use serde_json::Value;
+use voxficere_automation::ControlClient;
+use voxficere_model::Effect;
+
+use crate::state::{self, Command, EngineSnapshot};
+use crate::{APP_NAME, Tokens};
+
+/// 轮询间隔。
+const POLL_INTERVAL: Duration = Duration::from_millis(300);
+
+/// 主窗口应用。
+pub struct VoxficereApp {
+    client: Option<ControlClient>,
+    snapshot: EngineSnapshot,
+    presets: Vec<String>,
+    preset_name: String,
+    error: Option<String>,
+    last_poll: Instant,
+    tokens: Tokens,
+}
+
+impl VoxficereApp {
+    /// 建应用并尝试连上控制通道（连不上只是记一条错误）。
+    pub fn new() -> Self {
+        let mut app = Self {
+            client: None,
+            snapshot: EngineSnapshot::default(),
+            presets: Vec::new(),
+            preset_name: String::from("my-preset"),
+            error: None,
+            last_poll: Instant::now() - POLL_INTERVAL,
+            tokens: Tokens::DARK,
+        };
+        app.try_connect();
+        app
+    }
+
+    fn try_connect(&mut self) {
+        match ControlClient::connect_default() {
+            Ok(client) => {
+                self.client = Some(client);
+                self.error = None;
+                self.poll();
+                self.refresh_presets();
+            }
+            Err(error) => {
+                self.client = None;
+                self.error = Some(format!("未连上引擎：{error}"));
+            }
+        }
+    }
+
+    fn call(&mut self, command: Command) -> Option<Value> {
+        let Some(client) = self.client.as_mut() else {
+            self.error = Some("未连上引擎".to_owned());
+            return None;
+        };
+        match client.call(&command.id, command.params) {
+            Ok(value) => {
+                self.error = None;
+                Some(value)
+            }
+            Err(error) => {
+                self.error = Some(error.to_string());
+                None
+            }
+        }
+    }
+
+    fn poll(&mut self) {
+        if let Some(result) = self.call(state::status())
+            && let Some(snapshot) = EngineSnapshot::from_status(&result)
+        {
+            self.snapshot = snapshot;
+        }
+        self.last_poll = Instant::now();
+    }
+
+    fn refresh_presets(&mut self) {
+        if let Some(result) = self.call(state::list_presets()) {
+            self.presets = result
+                .get("presets")
+                .and_then(Value::as_array)
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+    }
+}
+
+impl Default for VoxficereApp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl eframe::App for VoxficereApp {
+    fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        context.set_visuals(visuals(self.tokens));
+        if self.last_poll.elapsed() >= POLL_INTERVAL {
+            self.poll();
+        }
+        context.request_repaint_after(POLL_INTERVAL);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::Panel::top("bar").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading(APP_NAME);
+                ui.separator();
+                let mut power = self.snapshot.power;
+                if ui.checkbox(&mut power, "启用处理").changed() {
+                    self.call(state::set_power(power));
+                }
+                ui.separator();
+                ui.label(if self.client.is_some() {
+                    "引擎已连接"
+                } else {
+                    "引擎未连接"
+                });
+                if self.client.is_none() && ui.button("重连").clicked() {
+                    self.try_connect();
+                }
+                if let Some(device) = &self.snapshot.output_device {
+                    ui.separator();
+                    ui.label(format!("输出：{device}"));
+                }
+                if let Some(error) = &self.error {
+                    ui.separator();
+                    ui.colored_label(egui::Color32::from_rgb(230, 120, 100), error);
+                }
+            });
+        });
+
+        egui::Panel::left("presets")
+            .resizable(true)
+            .default_size(220.0)
+            .show(ui, |ui| {
+                ui.heading("预设");
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        let names = self.presets.clone();
+                        for name in names {
+                            if ui.selectable_label(false, &name).clicked() {
+                                self.call(state::load_preset(&name));
+                                self.poll();
+                            }
+                        }
+                    });
+                ui.add_space(8.0);
+                ui.text_edit_singleline(&mut self.preset_name);
+                ui.horizontal(|ui| {
+                    if ui.button("保存").clicked() {
+                        self.call(state::save_preset(&self.preset_name));
+                        self.refresh_presets();
+                    }
+                    if ui.button("刷新").clicked() {
+                        self.refresh_presets();
+                    }
+                });
+            });
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.heading("效果");
+            for effect in Effect::ALL {
+                let mut value = self.snapshot.effects[effect.index()];
+                let label = display_name(effect);
+                if ui
+                    .add(egui::Slider::new(&mut value, 0.0..=10.0).text(label))
+                    .changed()
+                {
+                    self.call(state::set_effect(effect, value));
+                }
+            }
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.heading("输出");
+            let mut gain = self.snapshot.master_gain_db;
+            if ui
+                .add(egui::Slider::new(&mut gain, -20.0..=20.0).text("主增益（dB）"))
+                .changed()
+            {
+                self.call(state::set_master_gain(gain));
+            }
+            let mut balance = self.snapshot.balance_db;
+            if ui
+                .add(egui::Slider::new(&mut balance, -20.0..=20.0).text("平衡（dB）"))
+                .changed()
+            {
+                self.call(state::set_balance(balance));
+            }
+            let mut leveling = self.snapshot.volume_leveling_db;
+            if ui
+                .add(egui::Slider::new(&mut leveling, 0.0..=4.0).text("音量均衡"))
+                .changed()
+            {
+                self.call(state::set_leveling(leveling));
+            }
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.heading("均衡器");
+                let mut on = self.snapshot.eq_on;
+                if ui.checkbox(&mut on, "启用").changed() {
+                    self.call(state::set_eq_on(on));
+                }
+            });
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let bands = self.snapshot.bands.clone();
+                for (index, (frequency, gain)) in bands.iter().enumerate() {
+                    let mut gain = *gain;
+                    let mut frequency = *frequency;
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} Hz", trim_float(frequency)));
+                        ui.add(
+                            egui::DragValue::new(&mut frequency)
+                                .speed(1.0)
+                                .range(20.0..=20_000.0),
+                        );
+                        if ui
+                            .add(egui::Slider::new(&mut gain, -12.0..=12.0).text("dB"))
+                            .changed()
+                        {
+                            self.call(state::set_eq_band(index, frequency, gain));
+                        }
+                    });
+                }
+            });
+        });
+    }
+}
+
+fn display_name(effect: Effect) -> &'static str {
+    match effect {
+        Effect::Fidelity => "清晰度",
+        Effect::Ambience => "环境声",
+        Effect::Surround => "环绕",
+        Effect::DynamicBoost => "动态提升",
+        Effect::Bass => "低音",
+    }
+}
+
+fn trim_float(value: f32) -> String {
+    if (value - value.round()).abs() < 0.05 {
+        format!("{:.0}", value)
+    } else {
+        format!("{value:.1}")
+    }
+}
+
+fn visuals(tokens: Tokens) -> egui::Visuals {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = color(tokens.background);
+    visuals.window_fill = color(tokens.surface);
+    visuals.extreme_bg_color = color(tokens.surface);
+    visuals.override_text_color = Some(color(tokens.foreground));
+    visuals.widgets.active.bg_fill = color(tokens.accent);
+    visuals.widgets.hovered.bg_fill = color(tokens.accent);
+    visuals.selection.bg_fill = color(tokens.accent);
+    visuals
+}
+
+fn color(rgb: [f32; 3]) -> egui::Color32 {
+    egui::Color32::from_rgb(
+        (rgb[0].clamp(0.0, 1.0) * 255.0) as u8,
+        (rgb[1].clamp(0.0, 1.0) * 255.0) as u8,
+        (rgb[2].clamp(0.0, 1.0) * 255.0) as u8,
+    )
+}

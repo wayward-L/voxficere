@@ -252,3 +252,19 @@ WirePlumber 0.5 的 `find-defined-target.lua` 只按 `object.serial`（数字）
 
 **后果**：导入任意历史 `.fac` 都不会失败，也不会悄悄改动用户的段数设置；导出总是写出
 当前段数，FxSound 能读，但段数可能与原文件不同。
+
+## ADR-0023：UI 是控制通道的普通客户端，跑在独立线程
+
+**决定**：`voxficere-ui-egui` 只持有 `voxficere_automation::ControlClient`，通过
+`$XDG_RUNTIME_DIR/voxficere/control.sock` 发命令、读 `app.status`；窗口在独立线程里
+由 `eframe` 驱动，音频图仍留在主线程的 PipeWire main-loop 上。
+
+**理由**：① UI 与 CLI 走同一条路径，界面里能做的每件事都能用 `voxficere-cli` 复现，
+不会长出第二条特权路径；② egui 的即时模式渲染会每帧分配，绝不能进 RT 线程，也不想
+让它和 `MainLoopRc` 抢主线程；③ 轮询 200 ms 只要走本地 socket，开销可以忽略，等
+`state.changed` 订阅做完再改成事件驱动。
+
+**代价**：窗口关闭前 UI 与引擎同进程，UI 线程 panic 会带走整个进程；这一点在 v1 接受
+（`voxficere-cli` + `--headless` 仍是可用的无 UI 形态）。X11/Wayland 下 `winit` 要求
+事件循环只有一个实例，当前从子线程创建，若某些平台拒绝则改成主线程跑 UI、音频图放
+后台线程（接口不变）。

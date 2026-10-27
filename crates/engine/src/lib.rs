@@ -213,6 +213,14 @@ impl Engine {
                 })?;
                 Ok(json!({ "volume_leveling_db": args.db, "revision": self.revision }))
             }
+            "dsp.set_eq" => {
+                let args: SetEqOn = parse(params)?;
+                self.update(|settings| {
+                    settings.eq.on = args.on;
+                    Some(())
+                })?;
+                Ok(json!({ "eq_on": args.on, "revision": self.revision }))
+            }
             "dsp.set_eq_band" => {
                 let args: SetEqBand = parse(params)?;
                 self.update(|settings| {
@@ -288,12 +296,35 @@ impl Engine {
                 json!(self.settings.effects.get(effect)),
             );
         }
+        let bands: Vec<Value> = self
+            .settings
+            .eq
+            .bands
+            .iter()
+            .map(|band| {
+                json!({
+                    "frequency_hz": band.frequency_hz,
+                    "gain_db": band.gain_db,
+                })
+            })
+            .collect();
         json!({
             "power": self.settings.power,
             "revision": self.revision,
             "num_bands": self.settings.eq.bands.len(),
             "effects": Value::Object(effects),
             "output_device": self.settings.output_device,
+            "master_gain_db": self.settings.master_gain_db,
+            "balance_db": self.settings.balance_db,
+            "volume_leveling_db": self.settings.volume_leveling_db,
+            "eq_on": self.settings.eq.on,
+            "bands": bands,
+            "devices": self.devices_json(),
+            "stats": {
+                "active_streams": self.stats.active_streams,
+                "latency_ms": self.stats.latency_ms,
+                "xruns": self.stats.xruns,
+            },
         })
     }
 
@@ -442,7 +473,13 @@ struct SetDb {
     db: f32,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetEqOn {
+    on: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SetEqBand {
     index: usize,

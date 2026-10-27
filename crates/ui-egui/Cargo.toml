@@ -7,3 +7,18 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+voxficere-automation.workspace = true
+voxficere-model.workspace = true
+serde_json.workspace = true
+
+[dependencies.egui]
+version = "0.36.2"
+default-features = false
+features = ["default_fonts"]
+
+[dependencies.eframe]
+version = "0.36.2"
+default-features = false
+features = ["default_fonts", "glow", "wayland", "x11"]
