@@ -58,7 +58,8 @@ bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stag
 - [x] `dsp.set_eq` 命令（EQ 总开关）
 - [x] egui 主界面骨架：顶栏（电源/EQ/预设）、左侧预设列表、中间五个效果滑块 +
       主增益/平衡/电平、右侧 EQ（段数 + 每段频率/增益）
-- [ ] 托盘（ksni）、全局热键（X11 `x11rb` / Wayland portal）
+- [x] 托盘（ksni / SNI：显示主界面、启用处理、退出，勾选跟随引擎电源）
+- [x] 全局热键（X11 `x11rb`，默认 `Ctrl+Alt+M`；连 NumLock/CapsLock 变体一起 grab）
 - [x] 事件订阅（`state.changed` 推送；UI 收到事件立刻刷新，2 秒轮询只作兜底）
 - [x] `egui_kittest` 布局护栏（结构断言：面板/五个效果滑块/输出滑块/预设按钮/未连接提示）
 

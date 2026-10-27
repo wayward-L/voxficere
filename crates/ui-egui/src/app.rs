@@ -4,6 +4,7 @@
 //! 薄客户端：所有操作都翻译成控制通道命令（[`crate::state`]），渲染只读本地快照。
 //! 没有 `/dev` 服务端时也要能启动，只是把错误显示出来而不是崩掉。
 
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -30,6 +31,21 @@ pub struct VoxficereApp {
     error: Option<String>,
     last_poll: Instant,
     tokens: Tokens,
+    intents: Option<Receiver<Intent>>,
+}
+
+/// 桌面集成层（托盘、全局热键）交给窗口的用户意图。
+///
+/// 这里刻意用 UI 自己的枚举：UI 层不依赖 `voxficere-desktop`（同层不互相依赖），
+/// 由 `apps/voxficere` 做一次翻译。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Intent {
+    /// 显示并聚焦主窗口。
+    ShowWindow,
+    /// 切换处理开关。
+    TogglePower,
+    /// 退出应用。
+    Quit,
 }
 
 impl VoxficereApp {
@@ -43,9 +59,46 @@ impl VoxficereApp {
             error: None,
             last_poll: Instant::now() - POLL_INTERVAL,
             tokens: Tokens::DARK,
+            intents: None,
         };
         app.try_connect();
         app
+    }
+
+    /// 接上桌面集成层的意图通道（托盘 / 全局热键）。
+    pub fn with_intents(mut self, intents: Receiver<Intent>) -> Self {
+        self.intents = Some(intents);
+        self
+    }
+
+    /// 吃掉托盘/热键产生的意图，翻译成命令或视口操作。
+    fn drain_intents(&mut self, context: &egui::Context) {
+        let Some(intents) = self.intents.as_ref() else {
+            return;
+        };
+        // 先把这一帧到达的意图都取出来，避免在 `call()` 里再借用 `self`。
+        let mut pending = Vec::new();
+        while let Ok(intent) = intents.try_recv() {
+            pending.push(intent);
+        }
+        for intent in pending {
+            match intent {
+                Intent::ShowWindow => {
+                    context.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                Intent::Quit => {
+                    context.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Intent::TogglePower => {
+                    let power = !self.snapshot.power;
+                    if let Some(result) = self.call(state::set_power(power))
+                        && let Some(snapshot) = EngineSnapshot::from_status(&result)
+                    {
+                        self.snapshot = snapshot;
+                    }
+                }
+            }
+        }
     }
 
     fn try_connect(&mut self) {
@@ -129,6 +182,7 @@ impl Default for VoxficereApp {
 impl eframe::App for VoxficereApp {
     fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         context.set_visuals(visuals(self.tokens));
+        self.drain_intents(context);
         if self.drain_events() || self.last_poll.elapsed() >= POLL_INTERVAL {
             self.poll();
         }

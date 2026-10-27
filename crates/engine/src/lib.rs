@@ -260,6 +260,11 @@ impl Engine {
     }
 
     /// 刷新已知的真实输出设备（启动扫描、设备插拔时由 IO 层推过来）。
+    /// 当前处理开关（托盘勾选状态要跟它同步）。
+    pub fn power(&self) -> bool {
+        self.settings.power
+    }
+
     pub fn set_devices(&mut self, devices: Vec<DeviceInfo>) {
         self.devices = devices;
     }

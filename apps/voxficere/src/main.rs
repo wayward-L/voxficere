@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use clap::{Arg, ArgAction, Command};
 use voxficere_audio_io::{AudioGraph, GraphOptions, list_devices, restore_default_sink};
 use voxficere_automation::{ControlServer, Response, handle_line};
+use voxficere_desktop::{DesktopAction, hotkey, tray};
 use voxficere_dsp::CommandQueue;
 use voxficere_engine::Engine;
 use voxficere_format::{AudioState, clear_audio_state, load_audio_state, save_audio_state};
@@ -45,6 +46,13 @@ fn cli() -> Command {
                 .long("restore-default")
                 .action(ArgAction::SetTrue)
                 .help("把被我们改过的系统默认输出还原回去，然后退出"),
+        )
+        .arg(
+            Arg::new("hotkey")
+                .long("hotkey")
+                .value_name("SPEC")
+                .default_value("Ctrl+Alt+M")
+                .help("全局热键（Ctrl/Alt/Shift/Super + 单个字母、数字或 F1–F12）"),
         )
         .arg(
             Arg::new("duration")
@@ -162,11 +170,52 @@ fn run() -> anyhow::Result<ExitCode> {
         }
     });
 
+    // 托盘与热键只在真正的桌面模式（非 headless、非常驻退出）里挂。
+    let mut tray_handle = None;
+    let mut _hotkey = None;
+    let power_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let ui_thread = if !headless && deadline.is_none() {
+        let (action_tx, action_rx) = std::sync::mpsc::channel::<DesktopAction>();
+        tray_handle = Some(tray::spawn(action_tx.clone(), Arc::clone(&power_flag)));
+
+        let spec = matches
+            .get_one::<String>("hotkey")
+            .map(String::as_str)
+            .unwrap_or("Ctrl+Alt+M");
+        match hotkey::parse(spec).map_err(|error| error.to_string()) {
+            Ok(combo) => {
+                let described = combo.describe();
+                match hotkey::spawn(combo, action_tx.clone()) {
+                    Ok(handle) => {
+                        eprintln!("{APP_NAME}: 全局热键 {described}（切换处理开关）");
+                        _hotkey = Some(handle);
+                    }
+                    Err(error) => eprintln!("{APP_NAME}: 热键不可用：{error}"),
+                }
+            }
+            Err(error) => eprintln!("{APP_NAME}: 热键写法无效（{spec}）：{error}"),
+        }
+        drop(action_tx);
+
+        // 桌面动作 → UI 意图：同进程内用通道，UI 仍然只是控制通道的客户端。
+        let (intent_tx, intent_rx) = std::sync::mpsc::channel::<voxficere_ui_egui::Intent>();
+        std::thread::spawn(move || {
+            for action in action_rx {
+                let intent = match action {
+                    DesktopAction::ShowWindow => voxficere_ui_egui::Intent::ShowWindow,
+                    DesktopAction::TogglePower => voxficere_ui_egui::Intent::TogglePower,
+                    DesktopAction::Quit => voxficere_ui_egui::Intent::Quit,
+                };
+                if intent_tx.send(intent).is_err() {
+                    return;
+                }
+            }
+        });
+
         eprintln!("{APP_NAME}: 打开主窗口（关闭窗口即退出）");
         let stop_for_ui = Arc::clone(&stop);
         Some(std::thread::spawn(move || {
-            if let Err(error) = voxficere_ui_egui::run() {
+            if let Err(error) = voxficere_ui_egui::run_with_intents(Some(intent_rx)) {
                 eprintln!("{APP_NAME}: 主窗口不可用：{error}");
             }
             stop_for_ui.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -174,6 +223,7 @@ fn run() -> anyhow::Result<ExitCode> {
     } else {
         None
     };
+    let tray_for_loop = tray_handle.clone();
 
     graph.run_until_with(deadline, || {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -182,6 +232,9 @@ fn run() -> anyhow::Result<ExitCode> {
         if let Ok(mut engine) = engine_handle.try_lock() {
             engine.set_devices(graph.devices());
             engine.set_stats(graph.stats());
+            if let Some(tray) = tray_for_loop.as_ref() {
+                tray.set_power(engine.power());
+            }
         }
         true
     });

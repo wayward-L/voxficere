@@ -31,6 +31,9 @@ voxficere-audio-io = { path = "crates/audio-io", version = "0.1.0" }
 voxficere-engine = { path = "crates/engine", version = "0.1.0" }
 voxficere-automation = { path = "crates/automation", version = "0.1.0" }
 voxficere-ui-egui = { path = "crates/ui-egui", version = "0.1.0" }
+voxficere-desktop = { path = "crates/desktop", version = "0.1.0" }
+ksni = "0.2"
+x11rb = "0.13.2"
 
 anyhow = "1.0.104"
 clap = { version = "4.6.7", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }

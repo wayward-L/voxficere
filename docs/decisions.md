@@ -297,3 +297,18 @@ X11/Wayland 会话再补 `Harness::snapshot`，测试文件与 harness 构造可
 **代价**：断言的是结构不是视觉；样式退化（间距、对比度、截断）抓不到。注意界面每帧
 都会 `request_repaint_after`（收事件需要），所以 harness 必须用 `step()` 而不是 `run()`，
 否则会撞 `max_steps`。
+
+## ADR-0026：托盘与全局热键放在独立的 `desktop` crate，只产出意图
+
+**决定**：新建 L6 的 `crates/desktop`（`voxficere-desktop`），里面只有两件事：托盘
+（`ksni`，SNI）与 X11 全局热键（`x11rb`）。两者都不直接改状态，只往一个
+`mpsc::Sender<DesktopAction>` 里发 `ShowWindow` / `TogglePower` / `Quit`；应用线程把它
+翻译成 UI 的 `Intent`，再由 UI 走控制通道下命令（与 CLI、界面按钮完全同一条路径）。
+
+**理由**：① 与 ADR-0012 一致——任何入口都不能绕过命令层；② 托盘线程与热键线程都碰不到
+引擎与音频线程，省掉同步；③ 沙箱/CI 没有会话总线与 X 服务器时，托盘服务线程自行结束、
+热键 `spawn` 返回 `UnsupportedSession`，主程序照常跑（不把可选功能做成启动硬依赖）。
+
+**代价**：热键只覆盖 X11；Wayland 需要 xdg-desktop-portal 的 `GlobalShortcuts`，等有
+Wayland 会话时单独做，并在 `HotkeyError::UnsupportedSession` 分支里提示。托盘图标目前用
+主题图标名 `audio-volume-high`，自绘图标放 M5 的资产登记里一起做。

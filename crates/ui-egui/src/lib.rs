@@ -11,7 +11,7 @@ use eframe::egui;
 pub mod app;
 pub mod state;
 
-pub use app::VoxficereApp;
+pub use app::{Intent, VoxficereApp};
 pub use state::{Command, EngineSnapshot};
 
 /// 窗口标题与托盘名（产品显示名，全小写）。
@@ -71,6 +71,11 @@ pub enum Page {
 /// # Errors
 /// 窗口系统不可用（无显示、GL 初始化失败等）时返回 eframe 的错误。
 pub fn run() -> eframe::Result {
+    run_with_intents(None)
+}
+
+/// 带桌面意图通道启动主窗口（托盘 / 全局热键）。
+pub fn run_with_intents(intents: Option<std::sync::mpsc::Receiver<Intent>>) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([980.0, 660.0])
@@ -81,7 +86,13 @@ pub fn run() -> eframe::Result {
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(|_context| Ok(Box::new(VoxficereApp::new()))),
+        Box::new(|_context| {
+            let app = VoxficereApp::new();
+            Ok(Box::new(match intents {
+                Some(intents) => app.with_intents(intents),
+                None => app,
+            }))
+        }),
     )
 }
 
