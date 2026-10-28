@@ -26,6 +26,8 @@ pub struct EngineSnapshot {
     pub bands: Vec<(f32, f32)>,
     /// 当前输出设备（`None` = 跟随系统默认）。
     pub output_device: Option<String>,
+    /// 引擎记住的界面语言标签（`None` = 跟随系统）。
+    pub ui_language: Option<String>,
     /// 状态修订号，用来判断是否需要重画。
     pub revision: u64,
 }
@@ -41,6 +43,7 @@ impl Default for EngineSnapshot {
             eq_on: true,
             bands: Vec::new(),
             output_device: None,
+            ui_language: None,
             revision: 0,
         }
     }
@@ -58,6 +61,10 @@ impl EngineSnapshot {
             eq_on: object.get("eq_on").and_then(Value::as_bool).unwrap_or(true),
             output_device: object
                 .get("output_device")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            ui_language: object
+                .get("ui_language")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             revision: object.get("revision").and_then(Value::as_u64).unwrap_or(0),
@@ -165,6 +172,14 @@ pub fn list_presets() -> Command {
 }
 
 /// 读状态。
+/// 记住界面语言（引擎写进 config.toml 的 `[ui] language`）。
+pub fn set_language(tag: &str) -> Command {
+    Command {
+        id: "ui.set_language".to_owned(),
+        params: serde_json::json!({ "language": tag }),
+    }
+}
+
 pub fn status() -> Command {
     Command::new("app.status", Value::Null)
 }

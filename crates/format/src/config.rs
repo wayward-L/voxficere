@@ -25,14 +25,32 @@ pub struct Config {
     pub schema: u32,
     /// 用户意图。
     pub settings: Settings,
+    /// 界面偏好（不影响声音，但同样属于用户意图）。
+    #[serde(default)]
+    pub ui: UiConfig,
+}
+
+/// 界面偏好。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiConfig {
+    /// 界面语言标签（`zh_CN` / `en_US`）；`None` = 跟随系统。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 impl Config {
-    /// 用当前设置造一份配置。
+    /// 用当前设置造一份配置（界面偏好留空）。
     pub fn new(settings: Settings) -> Self {
+        Self::with_ui(settings, UiConfig::default())
+    }
+
+    /// 用当前设置与界面偏好造一份配置。
+    pub fn with_ui(settings: Settings, ui: UiConfig) -> Self {
         Self {
             schema: SCHEMA,
             settings,
+            ui,
         }
     }
 }
@@ -97,11 +115,22 @@ pub fn load_config(path: &Path) -> Result<Option<Config>, FormatError> {
 /// 返回值里的 [`ConfigSource`] 只是为了告诉调用方「这是不是默认值」，
 /// 调用方不需要（也不应该）因此中断启动。
 pub fn load_or_default(path: &Path) -> (Settings, ConfigSource) {
+    let (settings, _, source) = load_or_default_with_ui(path);
+    (settings, source)
+}
+
+/// 同 [`load_or_default`]，但连界面偏好一起返回。
+pub fn load_or_default_with_ui(path: &Path) -> (Settings, UiConfig, ConfigSource) {
     match load_config(path) {
-        Ok(Some(config)) => (config.settings, ConfigSource::Loaded),
-        Ok(None) => (Settings::default(), ConfigSource::Fresh),
+        Ok(Some(config)) => (config.settings, config.ui, ConfigSource::Loaded),
+        Ok(None) => (
+            Settings::default(),
+            UiConfig::default(),
+            ConfigSource::Fresh,
+        ),
         Err(error) => (
             Settings::default(),
+            UiConfig::default(),
             ConfigSource::Recovered(error.to_string()),
         ),
     }

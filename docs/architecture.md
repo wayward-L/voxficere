@@ -62,7 +62,7 @@ UI、CLI、控制通道、将来的 MCP 都是它的客户端。
 | `device.list` / `device.select` | 输出设备 |
 | `stream.status` | 有无流经过我们、延迟估计、xrun 计数 |
 | `spectrum.get` | 频谱数据 |
-| `ui.show` / `app.quit` | 生命周期 |
+| `ui.show` / `ui.set_language` / `app.quit` | 生命周期与界面语言（`[ui] language`） |
 
 ## 控制通道协议
 

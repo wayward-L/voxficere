@@ -316,5 +316,8 @@ pub mod builtin;
 pub mod config;
 pub mod fac;
 pub use builtin::{BUILTIN_PRESETS, BuiltinPreset, builtin, builtin_names};
-pub use config::{Config, ConfigSource, load_config, load_or_default, save_config};
+pub use config::{
+    Config, ConfigSource, UiConfig, load_config, load_or_default, load_or_default_with_ui,
+    save_config,
+};
 pub use fac::{FacBand, FacPreset, parse_fac, to_fac};

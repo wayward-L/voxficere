@@ -12,6 +12,7 @@ use serde_json::Value;
 use voxficere_automation::ControlClient;
 use voxficere_model::Effect;
 
+use crate::i18n::{Language, Strings};
 use crate::state::{self, Command, EngineSnapshot};
 use crate::{APP_NAME, Tokens};
 
@@ -32,6 +33,8 @@ pub struct VoxficereApp {
     last_poll: Instant,
     tokens: Tokens,
     intents: Option<Receiver<Intent>>,
+    language: Language,
+    strings: &'static Strings,
 }
 
 /// 桌面集成层（托盘、全局热键）交给窗口的用户意图。
@@ -50,7 +53,14 @@ pub enum Intent {
 
 impl VoxficereApp {
     /// 建应用并尝试连上控制通道（连不上只是记一条错误）。
+    ///
+    /// 界面语言按环境变量探测，测试里要确定语言就用 [`Self::with_language`]。
     pub fn new() -> Self {
+        Self::with_language(Language::detect())
+    }
+
+    /// 用指定语言建应用。
+    pub fn with_language(language: Language) -> Self {
         let mut app = Self {
             client: None,
             snapshot: EngineSnapshot::default(),
@@ -60,9 +70,19 @@ impl VoxficereApp {
             last_poll: Instant::now() - POLL_INTERVAL,
             tokens: Tokens::DARK,
             intents: None,
+            language,
+            strings: Strings::for_language(language),
         };
         app.try_connect();
         app
+    }
+
+    /// 切换界面语言（下拉框用）。
+    pub fn set_language(&mut self, language: Language) {
+        if language != self.language {
+            self.language = language;
+            self.strings = Strings::for_language(language);
+        }
     }
 
     /// 接上桌面集成层的意图通道（托盘 / 全局热键）。
@@ -111,14 +131,14 @@ impl VoxficereApp {
             }
             Err(error) => {
                 self.client = None;
-                self.error = Some(format!("未连上引擎：{error}"));
+                self.error = Some(self.strings.connect_error(&error.to_string()));
             }
         }
     }
 
     fn call(&mut self, command: Command) -> Option<Value> {
         let Some(client) = self.client.as_mut() else {
-            self.error = Some("未连上引擎".to_owned());
+            self.error = Some(self.strings.error_connect_bare.clone());
             return None;
         };
         match client.call(&command.id, command.params) {
@@ -138,8 +158,19 @@ impl VoxficereApp {
             && let Some(snapshot) = EngineSnapshot::from_status(&result)
         {
             self.snapshot = snapshot;
+            self.adopt_engine_language();
         }
         self.last_poll = Instant::now();
+    }
+
+    /// 采用引擎记住的语言（用户上次选过的），没有偏好就保持当前探测结果。
+    fn adopt_engine_language(&mut self) {
+        let Some(tag) = self.snapshot.ui_language.as_deref() else {
+            return;
+        };
+        if let Some(language) = Language::from_tag(tag) {
+            self.set_language(language);
+        }
     }
 
     /// 把服务端推过来的 `state.changed` 事件吃掉；有事件就立刻拉一次状态。
@@ -212,21 +243,44 @@ impl eframe::App for VoxficereApp {
                 ui.heading(APP_NAME);
                 ui.separator();
                 let mut power = self.snapshot.power;
-                if ui.checkbox(&mut power, "启用处理").changed() {
+                if ui
+                    .checkbox(&mut power, self.strings.processing.as_str())
+                    .changed()
+                {
                     self.call(state::set_power(power));
                 }
                 ui.separator();
                 ui.label(if self.client.is_some() {
-                    "引擎已连接"
+                    self.strings.connected.as_str()
                 } else {
-                    "引擎未连接"
+                    self.strings.disconnected.as_str()
                 });
-                if self.client.is_none() && ui.button("重连").clicked() {
+                if self.client.is_none() && ui.button(self.strings.reconnect.as_str()).clicked() {
                     self.try_connect();
                 }
                 if let Some(device) = &self.snapshot.output_device {
                     ui.separator();
-                    ui.label(format!("输出：{device}"));
+                    ui.label(format!("{}{device}", self.strings.output));
+                }
+                ui.separator();
+                let mut language = self.language;
+                egui::ComboBox::from_id_salt("language")
+                    .selected_text(language.tag())
+                    .show_ui(ui, |ui| {
+                        for (value, label) in
+                            [(Language::Chinese, "中文"), (Language::English, "English")]
+                        {
+                            ui.selectable_value(&mut language, value, label);
+                        }
+                    });
+                if language != self.language {
+                    self.set_language(language);
+                    // 同步给引擎：这样下次启动就还是这套语言。
+                    if let Some(result) = self.call(state::set_language(language.tag()))
+                        && let Some(snapshot) = EngineSnapshot::from_status(&result)
+                    {
+                        self.snapshot = snapshot;
+                    }
                 }
                 if let Some(error) = &self.error {
                     ui.separator();
@@ -239,7 +293,7 @@ impl eframe::App for VoxficereApp {
             .resizable(true)
             .default_size(220.0)
             .show(ui, |ui| {
-                ui.heading("预设");
+                ui.heading(self.strings.presets.as_str());
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical()
                     .max_height(260.0)
@@ -255,21 +309,21 @@ impl eframe::App for VoxficereApp {
                 ui.add_space(8.0);
                 ui.text_edit_singleline(&mut self.preset_name);
                 ui.horizontal(|ui| {
-                    if ui.button("保存").clicked() {
+                    if ui.button(self.strings.save.as_str()).clicked() {
                         self.call(state::save_preset(&self.preset_name));
                         self.refresh_presets();
                     }
-                    if ui.button("刷新").clicked() {
+                    if ui.button(self.strings.refresh.as_str()).clicked() {
                         self.refresh_presets();
                     }
                 });
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("效果");
+            ui.heading(self.strings.effects.as_str());
             for effect in Effect::ALL {
                 let mut value = self.snapshot.effects[effect.index()];
-                let label = display_name(effect);
+                let label = self.strings.effect(effect);
                 if ui
                     .add(egui::Slider::new(&mut value, 0.0..=10.0).text(label))
                     .changed()
@@ -280,24 +334,33 @@ impl eframe::App for VoxficereApp {
 
             ui.add_space(8.0);
             ui.separator();
-            ui.heading("输出");
+            ui.heading(self.strings.output_section.as_str());
             let mut gain = self.snapshot.master_gain_db;
             if ui
-                .add(egui::Slider::new(&mut gain, -20.0..=20.0).text("主增益（dB）"))
+                .add(
+                    egui::Slider::new(&mut gain, -20.0..=20.0)
+                        .text(self.strings.master_gain.as_str()),
+                )
                 .changed()
             {
                 self.call(state::set_master_gain(gain));
             }
             let mut balance = self.snapshot.balance_db;
             if ui
-                .add(egui::Slider::new(&mut balance, -20.0..=20.0).text("平衡（dB）"))
+                .add(
+                    egui::Slider::new(&mut balance, -20.0..=20.0)
+                        .text(self.strings.balance.as_str()),
+                )
                 .changed()
             {
                 self.call(state::set_balance(balance));
             }
             let mut leveling = self.snapshot.volume_leveling_db;
             if ui
-                .add(egui::Slider::new(&mut leveling, 0.0..=4.0).text("音量均衡"))
+                .add(
+                    egui::Slider::new(&mut leveling, 0.0..=4.0)
+                        .text(self.strings.leveling.as_str()),
+                )
                 .changed()
             {
                 self.call(state::set_leveling(leveling));
@@ -306,9 +369,9 @@ impl eframe::App for VoxficereApp {
             ui.add_space(8.0);
             ui.separator();
             ui.horizontal(|ui| {
-                ui.heading("均衡器");
+                ui.heading(self.strings.equalizer.as_str());
                 let mut on = self.snapshot.eq_on;
-                if ui.checkbox(&mut on, "启用").changed() {
+                if ui.checkbox(&mut on, self.strings.enable.as_str()).changed() {
                     self.call(state::set_eq_on(on));
                 }
             });
@@ -334,16 +397,6 @@ impl eframe::App for VoxficereApp {
                 }
             });
         });
-    }
-}
-
-fn display_name(effect: Effect) -> &'static str {
-    match effect {
-        Effect::Fidelity => "清晰度",
-        Effect::Ambience => "环境声",
-        Effect::Surround => "环绕",
-        Effect::DynamicBoost => "动态提升",
-        Effect::Bass => "低音",
     }
 }
 

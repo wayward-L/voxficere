@@ -3401,7 +3401,9 @@ dependencies = [
  "eframe",
  "egui",
  "egui_kittest",
+ "serde",
  "serde_json",
+ "toml",
  "voxficere-automation",
  "voxficere-model",
 ]

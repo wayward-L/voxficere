@@ -335,3 +335,19 @@ UI 都是潜在写入方，逐条命令写盘会让每条 `dsp.set_*` 都碰一�
 
 **被否的方案**：每次命令都同步写盘（拖拽时 IO 抖动）；用文件 mtime 判断是否需要写
 （跨秒精度不够，且 `atomic_write` 会刷新 mtime）；把配置塞进 `state.toml`（见上）。
+
+## ADR-0028：界面文案编进二进制，语言是「用户意图」存进 config.toml
+
+**决定**：文案放 `assets/strings/{zh_CN,en_US}.toml`，用 `include_str!` 编进
+`voxficere-ui-egui`，运行时零文件依赖；语言按 `VOXFICERE_LANG` → `LC_ALL` →
+`LC_MESSAGES` → `LANG` 探测，认不出来回落英文（上游 FxSound 默认英文）。用户在界面里
+改语言走 `ui.set_language` 命令，由引擎写进 `config.toml` 的 `[ui] language`。
+
+**为什么**：① 装到系统里之后「文案文件丢了就满屏空白」是最常见的发行事故，编进二进制
+可以彻底避免；② 语言跨会话要记住，但它不影响声音，所以和其它界面偏好一起进
+`[ui]` 段，而不是塞进 `Settings`（`Settings` 的每个字段都会翻译成 DSP 命令）；
+③ 引擎是配置文件的唯一写者，UI 仍然只发命令（「一切都是命令」）。
+
+**代价**：改文案要重新编译；`assets` 门禁按文件路径登记，所以两个 toml 必须各自在
+`ATTRIBUTION.md` 有一行。中英文案都是本项目自写（用词参考上游 `Resources/Strings/`
+的对应词条），不整包拷贝上游 29 语言。

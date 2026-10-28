@@ -5,10 +5,14 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use voxficere_ui_egui::VoxficereApp;
+use voxficere_ui_egui::{Language, VoxficereApp};
 
 fn harness() -> Harness<'static, VoxficereApp> {
-    let mut harness = Harness::new_eframe(|_cc| VoxficereApp::new());
+    harness_with(Language::Chinese)
+}
+
+fn harness_with(language: Language) -> Harness<'static, VoxficereApp> {
+    let mut harness = Harness::new_eframe(move |_cc| VoxficereApp::with_language(language));
     // 界面每帧都会 request_repaint_after（为了收事件），所以不能无限 run。
     harness.step();
     harness.step();
@@ -63,4 +67,22 @@ fn disconnected_banner_is_shown_without_a_server() {
         harness.query_by_label_contains("未连接").is_some(),
         "没有引擎时应该提示未连接"
     );
+}
+
+#[test]
+fn english_strings_render_too() {
+    let harness = harness_with(Language::English);
+
+    for label in ["Presets", "Effects", "Output", "Equalizer"] {
+        assert!(
+            harness.query_by_label(label).is_some(),
+            "英文界面应该有「{label}」"
+        );
+    }
+    for label in ["Clarity", "Surround", "Ambience", "Dynamic boost", "Bass"] {
+        assert!(
+            harness.query_all_by_label_contains(label).count() > 0,
+            "英文界面应该有「{label}」效果滑块"
+        );
+    }
 }

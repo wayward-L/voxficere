@@ -19,7 +19,8 @@
 | 路径 | 来源 | 许可证 | 说明 |
 | --- | --- | --- | --- |
 | `assets/icons/` | fxsound-app `fxsound/Images/` | AGPL-3.0-or-later | SVG 图标（M4 引入） |
-| `assets/strings/` | fxsound-app `Resources/Strings/` | AGPL-3.0-or-later | 29 语言文案；v1 只启用中英（M5） |
+| `assets/strings/zh_CN.toml` | 本项目自写（界面文案参考 fxsound-app `Resources/Strings/FxSound.zh-CN.txt` 的用词） | AGPL-3.0-or-later | 简体中文界面文案 |
+| `assets/strings/en_US.toml` | 本项目自写 | AGPL-3.0-or-later | 英文界面文案 |
 | `assets/presets/bonus/70's.fac` | fxsound-app `Resources/Presets/Bonus/70's.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
 | `assets/presets/bonus/80's.fac` | fxsound-app `Resources/Presets/Bonus/80's.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |
 | `assets/presets/bonus/Alternative Rock.fac` | fxsound-app `Resources/Presets/Bonus/Alternative Rock.fac` | AGPL-3.0-or-later | 内置预设，`include_str!` 编进 `voxficere-format` |

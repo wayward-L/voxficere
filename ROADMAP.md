@@ -78,7 +78,9 @@ bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stag
 - [x] 设置持久化（`config.toml` 走脏标记 + 2 秒节流 + 退出补写；损坏回落默认，
       见 ADR-0027）
 - [ ] 首次启动套用默认预设（与「开箱该不该直接开 Fidelity」一起定）
-- [ ] 中英文案（`assets/strings/` 只启用 zh_CN/en_US）
+- [x] 中英文案（`assets/strings/{zh_CN,en_US}.toml` 编进二进制；按 `VOXFICERE_LANG` →
+      `LC_ALL` → `LANG` 探测；界面可切换，`ui.set_language` 把选择写进
+      `config.toml` 的 `[ui] language`，见 ADR-0028）
 - [ ] `.deb` 打包 + 开机自启（用户级 `.config/autostart` 覆盖）
 
 验收：预设往返不丢字段；损坏配置不崩且回落默认；`.deb` 安装/卸载干净。

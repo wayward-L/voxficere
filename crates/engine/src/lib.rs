@@ -34,6 +34,8 @@ pub struct Engine {
     config_path: Option<std::path::PathBuf>,
     /// 设置自上次写盘后有没有变过。
     dirty: bool,
+    /// 界面语言偏好（`None` = 跟随系统）；与声音无关，但同样写进 config.toml。
+    ui_language: Option<String>,
 }
 
 impl Default for Engine {
@@ -54,6 +56,7 @@ impl Engine {
             presets_dir: None,
             config_path: None,
             dirty: false,
+            ui_language: None,
         }
     }
 
@@ -71,6 +74,7 @@ impl Engine {
             presets_dir: None,
             config_path: None,
             dirty: true,
+            ui_language: None,
         })
     }
 
@@ -89,6 +93,11 @@ impl Engine {
         &self.stats
     }
 
+    /// 界面语言偏好（`None` = 跟随系统区域设置）。
+    pub fn ui_language(&self) -> Option<&str> {
+        self.ui_language.as_deref()
+    }
+
     /// 执行一条命令。
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value, CommandError> {
         match id {
@@ -101,6 +110,25 @@ impl Engine {
             })),
             "app.quit" => Ok(json!({ "quit": true })),
             "device.list" => Ok(self.devices_json()),
+            "ui.set_language" => {
+                let args: SetLanguage = parse(params)?;
+                if let Some(tag) = &args.language {
+                    if !UI_LANGUAGES.contains(&tag.as_str()) {
+                        return Err(CommandError::Rejected(format!(
+                            "界面语言只支持 {UI_LANGUAGES:?}，收到 {tag}"
+                        )));
+                    }
+                    if self.ui_language.as_deref() != Some(tag.as_str()) {
+                        self.ui_language = Some(tag.clone());
+                        self.dirty = true;
+                    }
+                } else if self.ui_language.is_some() {
+                    // null 表示「跟随系统」，与设置项其它字段的写法一致。
+                    self.ui_language = None;
+                    self.dirty = true;
+                }
+                Ok(json!({ "ui_language": self.ui_language }))
+            }
             "device.select" => {
                 let args: SelectDevice = parse(params)?;
                 if let Some(name) = &args.name
@@ -350,6 +378,7 @@ impl Engine {
             "volume_leveling_db": self.settings.volume_leveling_db,
             "eq_on": self.settings.eq.on,
             "bands": bands,
+            "ui_language": self.ui_language,
             "devices": self.devices_json(),
             "stats": {
                 "active_streams": self.stats.active_streams,
@@ -395,8 +424,9 @@ impl Engine {
         let Some(path) = self.config_path.clone() else {
             return voxficere_format::ConfigSource::Fresh;
         };
-        let (settings, source) = voxficere_format::load_or_default(&path);
+        let (settings, ui, source) = voxficere_format::load_or_default_with_ui(&path);
         self.settings = settings;
+        self.ui_language = ui.language;
         self.revision = self.revision.saturating_add(1);
         self.dirty = source.is_default();
         self.sync_commands();
@@ -411,7 +441,12 @@ impl Engine {
         let Some(path) = self.config_path.clone() else {
             return Ok(false);
         };
-        let config = voxficere_format::Config::new(self.settings.clone());
+        let config = voxficere_format::Config::with_ui(
+            self.settings.clone(),
+            voxficere_format::UiConfig {
+                language: self.ui_language.clone(),
+            },
+        );
         if let Some(parent) = path.parent()
             && let Err(error) = std::fs::create_dir_all(parent)
         {
@@ -576,6 +611,16 @@ struct SelectDevice {
     name: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetLanguage {
+    /// `null` 表示跟随系统区域设置。
+    language: Option<String>,
+}
+
+/// 界面语言白名单（与 `crates/ui-egui/src/i18n.rs` 的 `Language::tag` 一致）。
+const UI_LANGUAGES: [&str; 2] = ["zh_CN", "en_US"];
+
 /// 命令错误。全部可序列化，控制通道直接回给客户端。
 #[derive(Debug, Error)]
 pub enum CommandError {
@@ -619,6 +664,7 @@ pub fn limits() -> Value {
         "eq_gain_db": [-voxficere_model::EQ_GAIN_LIMIT_DB, voxficere_model::EQ_GAIN_LIMIT_DB],
         "num_bands": EQ_BAND_COUNTS,
         "device_select": "name 为 null 表示跟随系统默认设备",
+        "ui_language": UI_LANGUAGES,
     })
 }
 
@@ -862,6 +908,39 @@ mod tests {
             .execute("preset.load", json!({ "name": "不存在" }))
             .unwrap_err();
         assert_eq!(error.code(), "rejected");
+    }
+
+    #[test]
+    fn ui_language_is_persisted_and_validated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+
+        let mut engine = Engine::new();
+        engine.set_config_path(Some(path.clone()));
+        let stored = engine
+            .execute("ui.set_language", json!({ "language": "zh_CN" }))
+            .unwrap();
+        assert_eq!(stored["ui_language"], json!("zh_CN"));
+        assert!(engine.save_config_if_dirty().unwrap());
+
+        let mut restored = Engine::new();
+        restored.set_config_path(Some(path));
+        restored.load_config();
+        assert_eq!(restored.ui_language(), Some("zh_CN"));
+        let status = restored.execute("app.status", json!({})).unwrap();
+        assert_eq!(status["ui_language"], json!("zh_CN"));
+
+        // 未知标签直接拒绝，别把垃圾写进配置。
+        let error = restored
+            .execute("ui.set_language", json!({ "language": "de_DE" }))
+            .unwrap_err();
+        assert_eq!(error.code(), "rejected");
+
+        // null = 跟随系统。
+        let cleared = restored
+            .execute("ui.set_language", json!({ "language": null }))
+            .unwrap();
+        assert!(cleared["ui_language"].is_null());
     }
 
     #[test]

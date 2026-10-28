@@ -9,9 +9,11 @@
 use eframe::egui;
 
 pub mod app;
+pub mod i18n;
 pub mod state;
 
 pub use app::{Intent, VoxficereApp};
+pub use i18n::{Language, Strings};
 pub use state::{Command, EngineSnapshot};
 
 /// 窗口标题与托盘名（产品显示名，全小写）。
