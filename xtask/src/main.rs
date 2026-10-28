@@ -12,6 +12,7 @@ use clap::Command as ClapCommand;
 use serde_json::Value;
 
 mod e2e;
+mod package;
 mod parity;
 mod stage_aural;
 mod stage_dly8;
@@ -40,6 +41,8 @@ enum Xtask {
     Parity,
     /// 私有 PipeWire 实例里的端到端测试。
     E2e,
+    /// 打 Debian 包（release 构建 + dpkg-deb）。
+    Package,
     /// EQ 模块级对拍：Rust `GraphicEq` 对 `dfx-ref --stage eq`。
     StageAural,
     StageWide,
@@ -76,6 +79,16 @@ fn cli() -> ClapCommand {
         )
         .subcommand(ClapCommand::new("e2e").about("私有 PipeWire 实例里的端到端音频测试"))
         .subcommand(
+            ClapCommand::new("package")
+                .about("打 Debian 包（release 构建 + dpkg-deb）")
+                .arg(
+                    clap::Arg::new("version")
+                        .long("version")
+                        .value_name("VERSION")
+                        .help("包版本，默认取 workspace 版本"),
+                ),
+        )
+        .subcommand(
             ClapCommand::new("stage-aural").about("Aural 模块级对拍：Rust Aural 对 dfx-ref"),
         )
         .subcommand(ClapCommand::new("stage-wide").about("Wide 模块级对拍：Rust Wide 对 dfx-ref"))
@@ -103,6 +116,7 @@ fn subcommand_of(name: &str) -> Option<Xtask> {
         "version" => Some(Xtask::Version),
         "parity" => Some(Xtask::Parity),
         "e2e" => Some(Xtask::E2e),
+        "package" => Some(Xtask::Package),
         "stage-aural" => Some(Xtask::StageAural),
         "stage-wide" => Some(Xtask::StageWide),
         "stage-lex" => Some(Xtask::StageLex),
@@ -178,6 +192,14 @@ fn main() -> ExitCode {
             parity::run(&workspace_root(), update)
         }
         Xtask::E2e => e2e::run(&workspace_root()),
+        Xtask::Package => {
+            let version = matches
+                .subcommand_matches("package")
+                .and_then(|matches| matches.get_one::<String>("version"))
+                .cloned()
+                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+            package::run(&workspace_root(), &version)
+        }
         Xtask::StageAural => stage_aural::run(&workspace_root()),
         Xtask::StageWide => stage_wide::run(&workspace_root()),
         Xtask::StageLex => stage_lex::run(&workspace_root()),
@@ -429,6 +451,7 @@ fn ci() -> anyhow::Result<()> {
     layers()?;
     licenses()?;
     assets()?;
+    package::check(&root)?;
     println!("ci: 全部门禁通过");
     Ok(())
 }

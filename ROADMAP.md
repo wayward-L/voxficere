@@ -82,7 +82,9 @@ bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stag
 - [x] 中英文案（`assets/strings/{zh_CN,en_US}.toml` 编进二进制；按 `VOXFICERE_LANG` →
       `LC_ALL` → `LANG` 探测；界面可切换，`ui.set_language` 把选择写进
       `config.toml` 的 `[ui] language`，见 ADR-0028）
-- [ ] `.deb` 打包 + 开机自启（用户级 `.config/autostart` 覆盖）
+- [x] `.deb` 打包（`cargo xtask package`：staging 树 + `dpkg-deb --root-owner-group`，见
+      ADR-0030）
+- [ ] 开机自启（用户级 `~/.config/autostart` 覆盖）
 
 验收：预设往返不丢字段；损坏配置不崩且回落默认；`.deb` 安装/卸载干净。
 

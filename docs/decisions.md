@@ -368,3 +368,25 @@ Dynamic Boost/Bass 全 0.0、EQ 关、主增益/平衡/音量均衡 0 dB、处�
 
 **代价**：`Settings::default()` 不再等于「数学上中性」。DSP 层的 `Effects::default()`
 仍是全 0（中性），两个默认值分工明确：`Settings` 是产品默认，`Effects` 是算法默认。
+
+## ADR-0030：用 `cargo xtask package` 出 `.deb`，不引入外部打包工具
+
+**决定**：`cargo xtask package` 自己组一棵 staging 树（`target/package/voxficere_<ver>_amd64/`），
+写 `DEBIAN/control` 后调 `dpkg-deb --build --root-owner-group` 出包。内容只有四类文件：
+`usr/bin/{voxficere,voxficere-cli}`、`usr/share/applications/voxficere.desktop`、
+`usr/share/icons/hicolor/scalable/apps/voxficere.svg`、
+`usr/share/doc/voxficere/{copyright,changelog.Debian}`。
+
+**为什么不用 cargo-deb / debcargo / 自写 ar+tar**：cargo-deb 要多一个构建期依赖、且把包内容
+分散到 `Cargo.toml` 的 metadata 里；`dpkg-deb` 是 Debian 系自带工具（已装），控制文件是我们自己
+拼的纯文本，测试可以只测字符串而不用真的打包。
+
+**依赖怎么定**：`Depends` 取 `readelf -d` 里真正出现的 NEEDED（`libc6, libgcc-s1, libdbus-1-3,
+libpipewire-0.3-0`）；X11/Wayland 相关库由 winit 运行时 `dlopen`，不是硬依赖，放进 `Recommends`。
+
+**安装后**：不装 udev 规则、不装 systemd 单元、不需要 root 运行；卸载只删上述文件。开机自启走
+用户级 `~/.config/autostart`（另见 ADR-0031）。
+
+**代价**：只支持 Debian 系；仓库里没有签名与仓库托管，`.deb` 是「下载后 `apt install ./x.deb`」
+的交付物；`ci` 只跑 `package::check()`（校验 control/桌面文件的关键字段 + 资产登记），真的出包
+要手动 `cargo xtask package`。

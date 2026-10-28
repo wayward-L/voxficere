@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="voxficere">
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#1f2a44"/>
+  <path d="M36 54h12l16-14v48l-16-14H36a4 4 0 0 1-4-4V58a4 4 0 0 1 4-4z" fill="#e8eefc"/>
+  <path d="M78 48c6 5 9 11 9 16s-3 11-9 16" fill="none" stroke="#5fa8ff" stroke-width="5" stroke-linecap="round"/>
+  <path d="M90 38c9 8 13 17 13 26s-4 18-13 26" fill="none" stroke="#5fa8ff" stroke-width="5" stroke-linecap="round" opacity="0.7"/>
+  <path d="M78 94h34" stroke="#ffd166" stroke-width="5" stroke-linecap="round"/>
+</svg>

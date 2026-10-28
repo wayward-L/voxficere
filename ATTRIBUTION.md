@@ -55,3 +55,5 @@
 ## 依赖许可证
 
 所有第三方 crate 必须与 AGPL-3.0-or-later 兼容，由 `cargo xtask licenses` 检查。
+- `assets/package/voxficere.desktop` — 本仓库自写（无上游来源），AGPL-3.0-or-later
+- `assets/package/voxficere.svg` — 本仓库自写（几何图形绘制，无上游来源），AGPL-3.0-or-later

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=voxficere
+GenericName=Audio Enhancer
+GenericName[zh_CN]=音频增强器
+Comment=System-wide audio enhancement for PipeWire
+Comment[zh_CN]=PipeWire 系统级音频增强
+Exec=voxficere
+Icon=voxficere
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=audio;equalizer;effects;pipewire;eq;bass;
+StartupWMClass=voxficere
