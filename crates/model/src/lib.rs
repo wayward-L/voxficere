@@ -244,21 +244,38 @@ pub struct Settings {
 pub const SCHEMA: u32 = 1;
 
 impl Default for Settings {
+    /// 开箱默认值（= [`Settings::factory`]）。
     fn default() -> Self {
+        Self::factory()
+    }
+}
+
+impl Settings {
+    /// 开箱默认值：与 FxSound 首次启动后界面显示的参数一致。
+    ///
+    /// 上游把默认预设存在 `General.fac` 里，而那个文件不在开源仓库（安装包才带），
+    /// 所以这里按界面可见值复刻：**Fidelity 5.0（上游刻度是 0–100 的 MIDI 50），
+    /// 其余四个效果 0.0**，EQ 关、主增益/平衡/音量均衡都是 0 dB、处理开启。
+    /// 见 `docs/decisions.md` 的 ADR-0029。
+    pub fn factory() -> Self {
+        let mut effects = Effects::default();
+        effects.set(Effect::Fidelity, 5.0);
+        let eq = Eq {
+            on: false,
+            ..Eq::default()
+        };
         Self {
             schema: SCHEMA,
             power: true,
-            effects: Effects::default(),
-            eq: Eq::default(),
+            effects,
+            eq,
             master_gain_db: 0.0,
             balance_db: 0.0,
             volume_leveling_db: 0.0,
             output_device: None,
         }
     }
-}
 
-impl Settings {
     /// 校验全部取值。
     pub fn validate(&self) -> Result<(), ModelError> {
         self.effects.validate()?;
@@ -342,6 +359,23 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn default_settings_are_the_factory_preset() {
+        let settings = Settings::default();
+        assert_eq!(settings.effects.get(Effect::Fidelity), 5.0);
+        for effect in [
+            Effect::Ambience,
+            Effect::Surround,
+            Effect::DynamicBoost,
+            Effect::Bass,
+        ] {
+            assert_eq!(settings.effects.get(effect), 0.0);
+        }
+        assert!(settings.power);
+        assert!(!settings.eq.on, "开箱 EQ 是关的（与 FxSound 一致）");
+        assert_eq!(settings.master_gain_db, 0.0);
+    }
 
     #[test]
     fn defaults_are_valid() {

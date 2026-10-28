@@ -75,7 +75,7 @@ impl ConfigSource {
     /// 给日志用的说明。
     pub fn describe(&self) -> String {
         match self {
-            Self::Fresh => "没有配置文件，使用默认设置".to_owned(),
+            Self::Fresh => "首次启动：套用默认预设（Fidelity 5.0，其余效果关闭）".to_owned(),
             Self::Loaded => "已读取配置文件".to_owned(),
             Self::Recovered(reason) => format!("配置文件不可用（{reason}），已回落默认设置"),
         }

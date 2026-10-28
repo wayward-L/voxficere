@@ -85,14 +85,26 @@ impl Play {
             48_000.0
         };
 
+        let mut aural = Aural::new(rate);
+        aural.set_wet_gain(0.377_953);
+        aural.set_dry_gain(0.622_047);
+
+        let mut lex = Lex::new(rate);
+        lex.set_wet_gain(0.21 * 1.3);
+        lex.set_dry_gain(0.69 * 1.3);
+
+        let mut maximizer = Maximizer::new(rate);
+        maximizer.set_wet_gain(1.0);
+        maximizer.set_dry_gain(0.0);
+
         Self {
             sample_rate: rate,
             stereo: true,
-            aural: Aural::new(rate),
-            lex: Lex::new(rate),
+            aural,
+            lex,
             wide: Wide::new(),
             dly8: Dly8::new(rate),
-            maximizer: Maximizer::new(rate),
+            maximizer,
             bass: BassCoefficients::default(),
             bass_state: [[0.0; 2]; 2],
             aural_on: true,

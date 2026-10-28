@@ -387,3 +387,18 @@ UI 的 0–10 旋钮到 DSP 参数是三层：
 
 `cargo xtask stage-mapping` 顺带对拍 44.1 kHz 与 48 kHz 两张表：128 档 × 2 × 6 项
 共 1536 项全部一致（`dfx-ref --dump-bass`）。
+
+## Play 链的子模块 wet/dry 默认值（e2e 抓到的问题）
+
+上游 `Play32.c` 在每次 `dspsXxxInit` 之后都会**覆盖**子模块自己的默认值：
+
+| 子模块 | wet | dry |
+| --- | --- | --- |
+| Aural | 0.377953 | 0.622047 |
+| Lex | 0.21 * 1.3 = 0.273 | 0.69 * 1.3 = 0.897 |
+| Wide | （只设 `master_gain = 1.0`、`intensity = 0.354331`） | |
+| Maximizer | 1.0 | 0.0 |
+
+而 `Aural`/`Lex` 自己的 init 把 wet/dry 都设成 0。Rust 侧 `Play::new` 必须照抄上面这组覆盖值，
+否则「Fidelity 一开就出声」会变成「一开就静音」——这个行为差异在 `stage-play` 对上抓不到
+（harness 显式设置了子模块 wet/dry），只有 `cargo xtask e2e` 真跑链路才会暴露。

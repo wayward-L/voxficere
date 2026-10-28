@@ -101,6 +101,12 @@ fn run() -> anyhow::Result<ExitCode> {
     }
     let config_source = engine.load_config();
     eprintln!("{APP_NAME}: {}", config_source.describe());
+    // 首次启动（或配置损坏回落）要立刻把默认值落盘，否则每次启动都被当成「首次」。
+    if config_source.is_default()
+        && let Err(error) = engine.save_config_if_dirty()
+    {
+        eprintln!("{APP_NAME}: 写默认配置失败（设置不会持久化）：{error}");
+    }
 
     if let Some(raw) = matches.get_one::<String>("command") {
         // 有实例在跑就转发过去；没有才就地执行（M0 起的老行为）。

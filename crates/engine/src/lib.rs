@@ -944,6 +944,38 @@ mod tests {
     }
 
     #[test]
+    fn fresh_start_applies_factory_preset_and_persists_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+
+        let mut engine = Engine::new();
+        engine.set_config_path(Some(path.clone()));
+        let source = engine.load_config();
+        assert_eq!(source, voxficere_format::ConfigSource::Fresh);
+        // 开箱 Fidelity 5.0，其余四个效果关闭（对齐 FxSound 首次启动的界面值）。
+        assert!((engine.settings().effects.get(Effect::Fidelity) - 5.0).abs() < 1e-6);
+        for effect in [
+            Effect::Ambience,
+            Effect::Surround,
+            Effect::DynamicBoost,
+            Effect::Bass,
+        ] {
+            assert_eq!(engine.settings().effects.get(effect), 0.0);
+        }
+        assert!(!engine.settings().eq.on);
+
+        // 首次启动也要把默认值落到盘上，否则下次启动又被当成「首次」。
+        assert!(engine.save_config_if_dirty().unwrap());
+        let mut restored = Engine::new();
+        restored.set_config_path(Some(path));
+        assert_eq!(
+            restored.load_config(),
+            voxficere_format::ConfigSource::Loaded
+        );
+        assert!((restored.settings().effects.get(Effect::Fidelity) - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn config_round_trips_through_engine() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
