@@ -9,6 +9,7 @@
 use eframe::egui;
 
 pub mod app;
+pub mod fonts;
 pub mod i18n;
 pub mod state;
 
@@ -90,7 +91,14 @@ pub fn run_with_intents(intents: Option<std::sync::mpsc::Receiver<Intent>>) -> e
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(|_context| {
+        Box::new(|context| {
+            match crate::fonts::install(&context.egui_ctx) {
+                Some(path) => eprintln!("{APP_NAME}: 界面字体 {}", path.display()),
+                None => eprintln!(
+                    "{APP_NAME}: 没找到带汉字的系统字体，中文会显示为方块\
+                     （可装 fonts-noto-cjk 或设 VOXFICERE_FONT）"
+                ),
+            }
             let app = VoxficereApp::new();
             Ok(Box::new(match intents {
                 Some(intents) => app.with_intents(intents),

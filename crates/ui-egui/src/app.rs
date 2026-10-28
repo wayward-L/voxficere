@@ -35,6 +35,7 @@ pub struct VoxficereApp {
     intents: Option<Receiver<Intent>>,
     language: Language,
     strings: &'static Strings,
+    fonts_checked: bool,
 }
 
 /// 桌面集成层（托盘、全局热键）交给窗口的用户意图。
@@ -72,6 +73,7 @@ impl VoxficereApp {
             intents: None,
             language,
             strings: Strings::for_language(language),
+            fonts_checked: false,
         };
         app.try_connect();
         app
@@ -89,6 +91,23 @@ impl VoxficereApp {
     pub fn with_intents(mut self, intents: Receiver<Intent>) -> Self {
         self.intents = Some(intents);
         self
+    }
+
+    /// 第一帧后检查一次字体到底有没有汉字（egui 在首帧前查不了字体）。
+    ///
+    /// 没装上 CJK 字体时界面文字会全变方块，所以这里明确告警一次，而不是让
+    /// 用户对着一屏方框猜原因。
+    fn check_fonts(&mut self, context: &egui::Context) {
+        if self.fonts_checked {
+            return;
+        }
+        self.fonts_checked = true;
+        if !crate::fonts::covers_han(context) && self.error.is_none() {
+            eprintln!(
+                "{APP_NAME}: 当前字体没有汉字字形，界面会显示方块；\
+                 装 fonts-noto-cjk 或用 VOXFICERE_FONT=<字体文件> 指定"
+            );
+        }
     }
 
     /// 吃掉托盘/热键产生的意图，翻译成命令或视口操作。
@@ -229,6 +248,7 @@ impl Default for VoxficereApp {
 impl eframe::App for VoxficereApp {
     fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         context.set_visuals(visuals(self.tokens));
+        self.check_fonts(context);
         self.drain_intents(context);
         if self.drain_events() || self.last_poll.elapsed() >= POLL_INTERVAL {
             self.poll();

@@ -41,6 +41,9 @@ cargo run -p voxficere -- --restore-default
   没有时日志会写「托盘服务不可用」，其余功能不受影响。
 - **热键没反应**：Wayland 会话下 `XGrabKey` 不成立，日志会写「热键不可用」。
 - **退出后系统还是没声音**：`voxficere --restore-default` 把默认输出还原回去。
+- **界面里汉字显示成方块**：程序不带 CJK 字体，启动时从系统里找（`fc-match` + 常见路径）。
+  没有的话装一个（`sudo apt install fonts-noto-cjk`），或用 `VOXFICERE_FONT=/path/to/font.ttc#0`
+  指定；启动日志里的「界面字体 …」会写明实际用了哪个文件。
 
 ## 结构
 

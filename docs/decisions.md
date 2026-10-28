@@ -408,3 +408,24 @@ Ctrl-C 或 `voxficere-cli app.quit` 退出。
 
 **另一个踩到的坑**：主线程没注册信号处理时，`SIGTERM` 按默认动作立刻杀进程，
 `release_default` 来不及跑，系统默认输出会停在已经消失的 `voxficere` 节点上。
+
+## ADR-0032：界面字体——拉丁随二进制，汉字用系统字体并在首帧后校验
+
+**决定**：界面字体由 `crates/ui-egui/src/fonts.rs` 在启动时装配：`FontDefinitions::default()`
+（egui 自带拉丁 + emoji）之上追加一个系统汉字字体作为后备面；候选顺序是
+`VOXFICERE_FONT` → `fc-match -f "%{file}#%{index}" "sans-serif:lang=zh-cn"` → 内置路径表
+（Noto CJK `.ttc`/`.otf`、思源黑体、文泉驿、Droid Sans Fallback）。`.ttc` 用 `#面索引` 指定面，
+`FontData { index }` 交给 epaint 的 `skrifa::FontRef::from_index` 解析。
+
+**为什么**：egui 内置字体只有拉丁与 emoji，汉字全是方块。把 Noto CJK 打进二进制要多几十 MB，
+且 OFL 字体随 AGPL 二进制分发要额外附带许可证与保留字体名（ADR-0008 的取舍）。Linux 桌面
+（Deepin/DDE 默认装 `fonts-noto-cjk`）本来就有汉字字体，用系统的最省事、也符合「不重复分发」。
+
+**只查文件存在是不够的**：`.ttc` 的第 0 面可能是日文/韩文面，某些「中文字体」也不含全角标点。
+所以在第一帧之后用 `Context::fonts_mut(|f| f.has_glyphs(SAMPLE))` 实测 `SAMPLE = "中文测试，。"`，
+缺字就 `eprintln!` 提示装 `fonts-noto-cjk` 或设 `VOXFICERE_FONT`。校验必须在 `Context::run`
+之后（之前 egui 会 panic：`No fonts available until first call to Context::run()`），所以放在
+`VoxficereApp::check_fonts`，只跑一次。
+
+**代价**：字体外观随系统变（不同发行版字形/字重不同），没有「确定性截图」；CI 里有一个
+「系统有汉字字体就断言装上且覆盖汉字」的回归测试，精简系统上会打印跳过而不是失败。
