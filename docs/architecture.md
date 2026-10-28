@@ -29,13 +29,21 @@
 
 | 线程 | 职责 | 禁止 |
 | --- | --- | --- |
+| **主线程** | egui 窗口（glutin 要求）、接 `SIGINT`/`SIGTERM`、等音频线程退出 | 直接碰音频缓冲 |
+| `main`（后台） | PipeWire 主循环：registry 事件、设备/链路重建、默认输出接管 | 阻塞音频线程 |
 | data-loop（RT） | 每 quantum 读一次 `DspConfig` 快照、跑 DSP、拷贝输出 | 分配、加锁、日志、IO、serde |
-| 控制线程 | 处理命令、构造新快照并发布、持久化 | 直接触碰音频缓冲 |
-| UI 线程（egui） | 订阅事件、渲染、把用户操作变成命令 | 直接调用 DSP |
 | 控制通道线程 | 读 JSONL 请求、回写响应与事件 | — |
-| registry 线程（main-loop） | 设备增删、默认设备元数据、重建播放流与链路 | 阻塞音频线程 |
+| 落盘线程 | 每 2 秒看一次脏标记，写 `config.toml` | — |
+| 托盘线程 | SNI 服务（ksni） | — |
+| 热键线程 | X11 `XGrabKey` 抓键，产生桌面动作 | — |
 
-链路与设备只在 main-loop 线程上重建；音频线程只做环形缓冲搬运，不参与路由决策。
+窗口必须开在主线程：glutin 在别的线程建 GL 上下文会 `BadValue` 失败。所以
+**PipeWire 主循环在名字为 `main` 的后台线程上跑**（pipewire-rs 的
+`assert_main_thread()` 会断言这个线程名），音频线程只做环形缓冲搬运，不参与路由决策。
+
+`SIGINT`/`SIGTERM` 由主线程用 `signal-hook` 接住并置 `stop`：PipeWire 的 `add_signal_local`
+只保证跑主循环的线程收得到，主线程若没注册就会被默认动作杀掉，进程来不及把系统默认输出
+还原回去（实测 `kill -TERM` 会留下指向已消失节点的默认 sink）。
 
 参数发布：控制侧（engine）把整份设置翻译成 `DspCommand` 序列，投进无锁 SPSC 队列
 `CommandQueue`（`crates/dsp/src/command.rs`，每命令 4 个 `AtomicU32` 字、容量 256、

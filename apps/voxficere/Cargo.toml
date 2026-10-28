@@ -16,6 +16,7 @@ voxficere-desktop.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
+signal-hook = "0.3"
 
 [lints]
 workspace = true

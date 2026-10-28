@@ -30,6 +30,18 @@ cargo run -p voxficere -- --command '{"id":"app.status"}'
 cargo run -p voxficere -- --restore-default
 ```
 
+## 排错
+
+- **窗口不出现 / 日志里 `glutin error: [2] BadValue`**：图形栈建不出 GL 上下文
+  （无 GPU、远程会话、驱动缺 `DRI` 设备都会这样）。`glxinfo -B` 若也报同样的错，
+  就先修图形环境，或 `LIBGL_ALWAYS_SOFTWARE=1 cargo run -p voxficere`。
+  窗口打不开时进程不会退出：音频、托盘、热键、控制通道照常工作，
+  用 `Ctrl-C` 或 `cargo run -p voxficere-cli -- quit` 收工。
+- **托盘没有图标**：需要会话总线 + SNI（Deepin/DDE、KDE 默认都支持）。
+  没有时日志会写「托盘服务不可用」，其余功能不受影响。
+- **热键没反应**：Wayland 会话下 `XGrabKey` 不成立，日志会写「热键不可用」。
+- **退出后系统还是没声音**：`voxficere --restore-default` 把默认输出还原回去。
+
 ## 结构
 
 ```

@@ -7,11 +7,14 @@
 //!   `--duration <秒>` 让它自己退出，供 e2e 测试使用。
 
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clap::{Arg, ArgAction, Command};
-use voxficere_audio_io::{AudioGraph, GraphOptions, list_devices, restore_default_sink};
+use voxficere_audio_io::{
+    AudioGraph, DeviceInfo, GraphOptions, list_devices, restore_default_sink,
+};
 use voxficere_automation::{ControlServer, Response, handle_line};
 use voxficere_desktop::{DesktopAction, hotkey, tray};
 use voxficere_dsp::CommandQueue;
@@ -135,41 +138,40 @@ fn run() -> anyhow::Result<ExitCode> {
         .and_then(|state| state.previous_default.clone());
     recover_after_crash(pending_state.as_ref());
 
-    let target = matches.get_one::<String>("device").cloned();
     // 引擎 → 音频线程的参数通道：无锁队列，音频回调每 quantum 取一次。
     let commands = Arc::new(CommandQueue::new());
     engine.set_command_queue(commands.clone());
     let options = GraphOptions {
-        target_sink: target,
+        target_sink: matches.get_one::<String>("device").cloned(),
         quantum: None,
         previous_default: fallback_previous,
         commands: Some(commands),
     };
-    let graph = AudioGraph::new(options)?;
-    engine.set_devices(graph.devices());
-
-    // 记下「接管前的系统默认输出」：进程要是被 kill -9，下次启动靠它还原。
-    if let Err(error) = save_audio_state(&AudioState::new(
-        std::process::id(),
-        graph.previous_default(),
-    )) {
-        eprintln!("{APP_NAME}: 写入运行状态失败（崩溃恢复将不可用）：{error}");
-    }
-
-    // 没有 `--duration` 就是常驻模式；`Instant` 是单调时钟，不受改系统时间影响。
+    // `Instant` 是单调时钟，不受改系统时间影响。
     let deadline = matches
         .get_one::<u64>("duration")
         .map(|seconds| Instant::now() + Duration::from_secs(*seconds));
+    let hotkey_spec = matches
+        .get_one::<String>("hotkey")
+        .cloned()
+        .unwrap_or_else(|| "Ctrl+Alt+M".to_owned());
 
-    eprintln!(
-        "{APP_NAME}: 虚拟输出设备 `{}` 已就绪（{} Hz / {} 声道），播放到 {}",
-        voxficere_audio_io::VIRTUAL_SINK_NAME,
-        graph.rate(),
-        graph.channels(),
-        graph
-            .target_sink()
-            .unwrap_or_else(|| "系统默认设备".to_owned())
-    );
+    if headless || deadline.is_some() {
+        return run_audio_only(engine, options, deadline);
+    }
+    run_desktop(engine, options, &hotkey_spec)
+}
+
+/// 无窗口模式：PipeWire 主循环占着主线程，省掉线程切换。
+fn run_audio_only(
+    mut engine: Engine,
+    options: GraphOptions,
+    deadline: Option<Instant>,
+) -> anyhow::Result<ExitCode> {
+    let graph = AudioGraph::new(options)?;
+    engine.set_devices(graph.devices());
+    record_running_state(&graph);
+    announce_ready(&graph);
     report_devices(&mut engine);
 
     let socket = voxficere_format::paths::control_socket()?;
@@ -183,112 +185,252 @@ fn run() -> anyhow::Result<ExitCode> {
         }
     });
 
-    // 托盘与热键只在真正的桌面模式（非 headless、非常驻退出）里挂。
-    let mut tray_handle = None;
-    let mut _hotkey = None;
-    let power_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let ui_thread = if !headless && deadline.is_none() {
-        let (action_tx, action_rx) = std::sync::mpsc::channel::<DesktopAction>();
-        tray_handle = Some(tray::spawn(action_tx.clone(), Arc::clone(&power_flag)));
-
-        let spec = matches
-            .get_one::<String>("hotkey")
-            .map(String::as_str)
-            .unwrap_or("Ctrl+Alt+M");
-        match hotkey::parse(spec).map_err(|error| error.to_string()) {
-            Ok(combo) => {
-                let described = combo.describe();
-                match hotkey::spawn(combo, action_tx.clone()) {
-                    Ok(handle) => {
-                        eprintln!("{APP_NAME}: 全局热键 {described}（切换处理开关）");
-                        _hotkey = Some(handle);
-                    }
-                    Err(error) => eprintln!("{APP_NAME}: 热键不可用：{error}"),
-                }
-            }
-            Err(error) => eprintln!("{APP_NAME}: 热键写法无效（{spec}）：{error}"),
-        }
-        drop(action_tx);
-
-        // 桌面动作 → UI 意图：同进程内用通道，UI 仍然只是控制通道的客户端。
-        let (intent_tx, intent_rx) = std::sync::mpsc::channel::<voxficere_ui_egui::Intent>();
-        std::thread::spawn(move || {
-            for action in action_rx {
-                let intent = match action {
-                    DesktopAction::ShowWindow => voxficere_ui_egui::Intent::ShowWindow,
-                    DesktopAction::TogglePower => voxficere_ui_egui::Intent::TogglePower,
-                    DesktopAction::Quit => voxficere_ui_egui::Intent::Quit,
-                };
-                if intent_tx.send(intent).is_err() {
-                    return;
-                }
-            }
-        });
-
-        eprintln!("{APP_NAME}: 打开主窗口（关闭窗口即退出）");
-        let stop_for_ui = Arc::clone(&stop);
-        Some(std::thread::spawn(move || {
-            if let Err(error) = voxficere_ui_egui::run_with_intents(Some(intent_rx)) {
-                eprintln!("{APP_NAME}: 主窗口不可用：{error}");
-            }
-            stop_for_ui.store(true, std::sync::atomic::Ordering::Relaxed);
-        }))
-    } else {
-        None
-    };
-    let tray_for_loop = tray_handle.clone();
-
-    // 设置落盘：控制通道写一次、这里隔 2 秒存一次，避免每条命令都碰磁盘。
-    let saver = {
-        let engine_for_saver = Arc::clone(&engine_handle);
-        let stop_for_saver = Arc::clone(&stop);
-        std::thread::spawn(move || {
-            while !stop_for_saver.load(std::sync::atomic::Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(2000));
-                let Ok(mut engine) = engine_for_saver.try_lock() else {
-                    continue;
-                };
-                if let Err(error) = engine.save_config_if_dirty() {
-                    eprintln!("{APP_NAME}: 保存设置失败：{error}");
-                }
-            }
-        })
-    };
-
+    let saver = spawn_saver(&engine_handle, &stop);
     graph.run_until_with(deadline, || {
-        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        if stop.load(Ordering::Relaxed) {
             return false;
         }
         if let Ok(mut engine) = engine_handle.try_lock() {
             engine.set_devices(graph.devices());
             engine.set_stats(graph.stats());
-            if let Some(tray) = tray_for_loop.as_ref() {
-                tray.set_power(engine.power());
-            }
         }
         true
     });
+    // `--duration` 到时 `run_until_with` 只是返回，落盘线程还在等，得显式停。
+    stop.store(true, Ordering::Relaxed);
+    shutdown(&engine_handle, saver);
+    report_stop(&graph);
+    Ok(ExitCode::SUCCESS)
+}
 
-    // 落盘线程靠这个 flag 退出：`--duration` 到时 `run_until_with` 只是返回，
-    // 不会替我们置位，所以这里必须显式停一下，否则 join 会一直等。
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+/// 有窗口模式：**主线程跑 UI**，PipeWire 图放后台线程。
+///
+/// 窗口系统要求主线程（glutin 在别的线程建 GL 上下文会 `BadValue`），
+/// 所以这里把方向反过来：音频循环进 `voxficere-audio` 线程。
+fn run_desktop(
+    engine: Engine,
+    options: GraphOptions,
+    hotkey_spec: &str,
+) -> anyhow::Result<ExitCode> {
+    let socket = voxficere_format::paths::control_socket()?;
+    let server = ControlServer::bind(&socket, engine)?;
+    let engine_handle = server.engine();
+    let stop = server.stop_flag();
+    eprintln!("{APP_NAME}: 控制通道 {}", socket.display());
+    std::thread::spawn(move || {
+        if let Err(error) = server.run() {
+            eprintln!("{APP_NAME}: 控制通道退出：{error}");
+        }
+    });
 
-    if let Some(handle) = ui_thread {
-        let _ = handle.join();
+    let (info_tx, info_rx) = std::sync::mpsc::channel::<Result<GraphInfo, String>>();
+    // pipewire-rs 的 `assert_main_thread()` 要求跑主循环的线程叫 `main`；
+    // 窗口系统又要求主线程，所以这个后台线程必须借这个名字。
+    let audio = std::thread::Builder::new().name("main".to_owned()).spawn({
+        let engine = Arc::clone(&engine_handle);
+        let stop = Arc::clone(&stop);
+        move || run_audio_thread(options, engine, stop, info_tx)
+    })?;
+
+    match info_rx.recv() {
+        Ok(Ok(info)) => {
+            if let Ok(mut engine) = engine_handle.lock() {
+                engine.set_devices(info.devices.clone());
+            }
+            eprintln!(
+                "{APP_NAME}: 虚拟输出设备 `{}` 已就绪（{} Hz / {} 声道），播放到 {}",
+                voxficere_audio_io::VIRTUAL_SINK_NAME,
+                info.rate,
+                info.channels,
+                info.target
+                    .clone()
+                    .unwrap_or_else(|| "系统默认设备".to_owned())
+            );
+            report_devices_list(&info.devices);
+        }
+        Ok(Err(error)) => return Err(anyhow::anyhow!("{error}")),
+        Err(_) => return Err(anyhow::anyhow!("音频线程提前退出")),
     }
 
-    // 退出前把最后一次改动落盘（常驻模式尤其重要）。
-    if let Ok(mut engine) = engine_handle.try_lock()
-        && let Err(error) = engine.save_config_if_dirty()
-    {
-        eprintln!("{APP_NAME}: 退出时保存设置失败：{error}");
+    // 主线程必须自己接信号：PipeWire 的信号源只保证跑主循环的那个线程收得到，
+    // 否则 Ctrl-C / SIGTERM 会按默认动作直接杀掉进程，默认输出就还原不回去。
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        if let Err(error) = signal_hook::flag::register(signal, Arc::clone(&stop)) {
+            eprintln!("{APP_NAME}: 注册信号处理失败：{error}");
+        }
     }
-    let _ = saver.join();
 
+    let saver = spawn_saver(&engine_handle, &stop);
+
+    let (action_tx, action_rx) = std::sync::mpsc::channel::<DesktopAction>();
+    let power_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let tray_handle = tray::spawn(action_tx.clone(), Arc::clone(&power_flag));
+    // 托盘的勾选状态跟着引擎走。
+    let power_watch = std::thread::spawn({
+        let tray = tray_handle.clone();
+        let engine = Arc::clone(&engine_handle);
+        let stop = Arc::clone(&stop);
+        move || {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(500));
+                if let Ok(engine) = engine.try_lock() {
+                    tray.set_power(engine.power());
+                }
+            }
+        }
+    });
+
+    let mut hotkey_handle = None;
+    match hotkey::parse(hotkey_spec) {
+        Ok(combo) => {
+            let described = combo.describe();
+            match hotkey::spawn(combo, action_tx.clone()) {
+                Ok(handle) => {
+                    eprintln!("{APP_NAME}: 全局热键 {described}（切换处理开关）");
+                    hotkey_handle = Some(handle);
+                }
+                Err(error) => eprintln!("{APP_NAME}: 热键不可用：{error}"),
+            }
+        }
+        Err(error) => eprintln!("{APP_NAME}: 热键写法无效（{hotkey_spec}）：{error}"),
+    }
+    drop(action_tx);
+
+    // 桌面动作 → UI 意图：同进程走通道，UI 仍然只是控制通道的客户端。
+    let (intent_tx, intent_rx) = std::sync::mpsc::channel::<voxficere_ui_egui::Intent>();
+    std::thread::spawn(move || {
+        for action in action_rx {
+            let intent = match action {
+                DesktopAction::ShowWindow => voxficere_ui_egui::Intent::ShowWindow,
+                DesktopAction::TogglePower => voxficere_ui_egui::Intent::TogglePower,
+                DesktopAction::Quit => voxficere_ui_egui::Intent::Quit,
+            };
+            if intent_tx.send(intent).is_err() {
+                return;
+            }
+        }
+    });
+
+    eprintln!("{APP_NAME}: 打开主窗口（关闭窗口即退出）");
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        voxficere_ui_egui::run_with_intents(Some(intent_rx))
+    }));
+    let window_ok = match outcome {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) => {
+            eprintln!("{APP_NAME}: 主窗口不可用：{error}");
+            eprintln!(
+                "{APP_NAME}: 检查图形环境：`glxinfo -B` 应能列出 GLX 渲染器；\
+                 远程或没有 GPU 的会话可试 `LIBGL_ALWAYS_SOFTWARE=1`"
+            );
+            false
+        }
+        Err(_) => {
+            eprintln!("{APP_NAME}: 主窗口异常退出");
+            false
+        }
+    };
+    if !window_ok {
+        eprintln!(
+            "{APP_NAME}: 继续无窗口运行（音频、托盘、热键、控制通道都可用；\
+             退出用 Ctrl-C 或 `voxficere-cli app.quit`）"
+        );
+        if !tray_handle.is_alive() {
+            eprintln!("{APP_NAME}: 托盘服务不可用（当前会话没有 SNI 支持）");
+        }
+    }
+
+    // 窗口正常关闭就等于退出；窗口打不开时等信号 / `app.quit` 来停。
+    if window_ok {
+        stop.store(true, Ordering::Relaxed);
+    }
+    let _ = audio.join();
+    let _ = hotkey_handle.take();
+    let _ = power_watch.join();
+    drop(tray_handle);
+    shutdown(&engine_handle, saver);
     if let Err(error) = clear_audio_state() {
         eprintln!("{APP_NAME}: 清理运行状态失败：{error}");
     }
+    Ok(ExitCode::SUCCESS)
+}
 
+/// 音频线程交回主线程的启动信息。
+struct GraphInfo {
+    devices: Vec<DeviceInfo>,
+    rate: u32,
+    channels: usize,
+    target: Option<String>,
+}
+
+/// 后台音频线程：建图 → 上报设备 → 跑到 `stop`。
+fn run_audio_thread(
+    options: GraphOptions,
+    engine: Arc<Mutex<Engine>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    info: std::sync::mpsc::Sender<Result<GraphInfo, String>>,
+) {
+    let graph = match AudioGraph::new(options) {
+        Ok(graph) => graph,
+        Err(error) => {
+            let _ = info.send(Err(format!("音频图启动失败：{error}")));
+            return;
+        }
+    };
+    record_running_state(&graph);
+    let payload = GraphInfo {
+        devices: graph.devices().to_vec(),
+        rate: graph.rate(),
+        channels: graph.channels(),
+        target: graph.target_sink(),
+    };
+    if info.send(Ok(payload)).is_err() {
+        return;
+    }
+    graph.run_until_with(None, || {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        if let Ok(mut engine) = engine.try_lock() {
+            engine.set_devices(graph.devices());
+            engine.set_stats(graph.stats());
+        }
+        true
+    });
+    report_stop(&graph);
+}
+
+/// 记录「正在运行」：崩溃后靠它把系统默认输出还原回去。
+fn record_running_state(graph: &AudioGraph) {
+    let state = AudioState::new(std::process::id(), graph.previous_default());
+    if let Err(error) = save_audio_state(&state) {
+        eprintln!("{APP_NAME}: 记录运行状态失败：{error}");
+    }
+}
+
+fn announce_ready(graph: &AudioGraph) {
+    eprintln!(
+        "{APP_NAME}: 虚拟输出设备 `{}` 已就绪（{} Hz / {} 声道），播放到 {}",
+        voxficere_audio_io::VIRTUAL_SINK_NAME,
+        graph.rate(),
+        graph.channels(),
+        graph
+            .target_sink()
+            .unwrap_or_else(|| "系统默认设备".to_owned())
+    );
+}
+
+fn report_devices_list(devices: &[DeviceInfo]) {
+    if devices.is_empty() {
+        eprintln!("{APP_NAME}: 未发现真实输出设备，将跟随系统默认");
+    }
+    for device in devices {
+        let marker = if device.is_default { "*" } else { " " };
+        eprintln!("{marker} {:<40} {}", device.name, device.description);
+    }
+}
+
+fn report_stop(graph: &AudioGraph) {
     eprintln!(
         "{APP_NAME}: 停止（采集 {} 帧，播放 {} 帧，重建 {} 次{}）",
         graph.captured_frames(),
@@ -299,7 +441,34 @@ fn run() -> anyhow::Result<ExitCode> {
             .map(|error| format!("，最近错误：{error}"))
             .unwrap_or_default()
     );
-    Ok(ExitCode::SUCCESS)
+}
+
+fn spawn_saver(
+    engine: &Arc<Mutex<Engine>>,
+    stop: &Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    let engine = Arc::clone(engine);
+    let stop = Arc::clone(stop);
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(2000));
+            let Ok(mut engine) = engine.try_lock() else {
+                continue;
+            };
+            if let Err(error) = engine.save_config_if_dirty() {
+                eprintln!("{APP_NAME}: 保存设置失败：{error}");
+            }
+        }
+    })
+}
+
+fn shutdown(engine: &Arc<Mutex<Engine>>, saver: std::thread::JoinHandle<()>) {
+    if let Ok(mut engine) = engine.try_lock()
+        && let Err(error) = engine.save_config_if_dirty()
+    {
+        eprintln!("{APP_NAME}: 退出时保存设置失败：{error}");
+    }
+    let _ = saver.join();
 }
 
 /// 上次异常退出留下的默认输出，先还原再启动。
@@ -344,13 +513,7 @@ fn restore_previous_default() -> anyhow::Result<ExitCode> {
 fn report_devices(engine: &mut Engine) {
     match list_devices() {
         Ok(devices) => {
-            if devices.is_empty() {
-                eprintln!("{APP_NAME}: 未发现真实输出设备，将跟随系统默认");
-            }
-            for device in &devices {
-                let marker = if device.is_default { "*" } else { " " };
-                eprintln!("{marker} {:<40} {}", device.name, device.description);
-            }
+            report_devices_list(&devices);
             engine.set_devices(devices);
         }
         Err(error) => eprintln!("{APP_NAME}: 设备枚举失败：{error}"),

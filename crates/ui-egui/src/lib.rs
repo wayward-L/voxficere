@@ -85,6 +85,8 @@ pub fn run_with_intents(intents: Option<std::sync::mpsc::Receiver<Intent>>) -> e
             .with_title(APP_NAME),
         ..Default::default()
     };
+    // 窗口必须开在主线程上：glutin 在非主线程建 GL 上下文会直接失败
+    // （`glutin error: [2] BadValue`），音频循环反过来放后台线程。
     eframe::run_native(
         APP_NAME,
         options,

@@ -390,3 +390,21 @@ libpipewire-0.3-0`）；X11/Wayland 相关库由 winit 运行时 `dlopen`，不�
 **代价**：只支持 Debian 系；仓库里没有签名与仓库托管，`.deb` 是「下载后 `apt install ./x.deb`」
 的交付物；`ci` 只跑 `package::check()`（校验 control/桌面文件的关键字段 + 资产登记），真的出包
 要手动 `cargo xtask package`。
+
+## ADR-0031：GUI 占主线程，PipeWire 主循环退到名为 `main` 的后台线程
+
+**决定**：有窗口模式下，`egui`/`eframe` 在主线程上跑，`AudioGraph` 在后台线程上跑，
+线程名必须叫 `main`；`SIGINT`/`SIGTERM` 由主线程用 `signal-hook` 注册。
+
+**为什么**：早期把音频循环放主线程、UI 放后台线程，winit 的 `any_thread` 放行之后
+glutin 仍然在建 GL 上下文时失败（`glutin error: [2] BadValue`），窗口永远不出现。
+反过来把 UI 挪回主线程后窗口系统正常。另一方面 pipewire-rs 的
+`assert_main_thread()` 直接 `assert_eq!(thread::current().name(), Some("main"))`，
+跑主循环的线程不叫 `main` 就 panic，所以后台线程借这个名字。
+
+**代价**：主线程不再直接持有 `AudioGraph`，设备统计与托盘勾选状态要经 `Arc<Mutex<Engine>>`
+轮询；窗口打不开时进程继续无窗口运行（音频、托盘、热键、控制通道照常），用
+Ctrl-C 或 `voxficere-cli app.quit` 退出。
+
+**另一个踩到的坑**：主线程没注册信号处理时，`SIGTERM` 按默认动作立刻杀进程，
+`release_default` 来不及跑，系统默认输出会停在已经消失的 `voxficere` 节点上。

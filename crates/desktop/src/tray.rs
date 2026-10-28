@@ -89,6 +89,7 @@ impl Tray for TrayModel {
 #[derive(Clone)]
 pub struct TrayHandle {
     handle: Handle<TrayModel>,
+    alive: Arc<AtomicBool>,
 }
 
 impl TrayHandle {
@@ -102,6 +103,13 @@ impl TrayHandle {
     pub fn shutdown(&self) {
         self.handle.shutdown();
     }
+
+    /// 托盘服务线程还在跑（注册成功且没被踢下线）。
+    ///
+    /// 没会话总线、或会话不支持 SNI 时这里会是 `false`。
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
 }
 
 /// 起托盘服务。
@@ -111,12 +119,15 @@ impl TrayHandle {
 pub fn spawn(actions: Sender<DesktopAction>, power_on: Arc<AtomicBool>) -> TrayHandle {
     let service = TrayService::new(TrayModel::new(actions, power_on));
     let handle = service.handle();
+    let alive = Arc::new(AtomicBool::new(true));
+    let alive_for_thread = Arc::clone(&alive);
     let _ = std::thread::Builder::new()
         .name("voxficere-tray".to_string())
         .spawn(move || {
             let _ = service.run();
+            alive_for_thread.store(false, Ordering::Relaxed);
         });
-    TrayHandle { handle }
+    TrayHandle { handle, alive }
 }
 
 #[cfg(test)]
