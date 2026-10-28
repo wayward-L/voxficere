@@ -11,6 +11,7 @@
 
 use crate::FormatError;
 use crate::fac::{FacPreset, parse_fac};
+use voxficere_model::{Effects, Eq, Settings};
 
 /// 一个内置预设：显示名 + 原始 `.fac` 文本。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +61,31 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
     builtin!("Trap", "Trap.fac"),
 ];
 
+/// 直通预设的名字。
+pub const DEFAULT_PRESET_NAME: &str = "Default";
+
+/// 直通预设的 settings：**原始音频，不做任何处理**。
+///
+/// `power = false` 是本仓对「直通」的官方定义（见 [`Settings::power`] 的注释），
+/// 关掉它处理器就原样拷贝样本；效果值、EQ、增益一律归零，这样即使之后重新打开
+/// power，也不会突然冒出某个残留效果。设备选择由调用方保留。
+pub fn default_preset_settings(output_device: Option<String>) -> Settings {
+    let eq = Eq {
+        on: false,
+        ..Eq::default()
+    };
+    Settings {
+        schema: voxficere_model::SCHEMA,
+        power: false,
+        effects: Effects::default(),
+        eq,
+        master_gain_db: 0.0,
+        balance_db: 0.0,
+        volume_leveling_db: 0.0,
+        output_device,
+    }
+}
+
 /// 按名字找一个内置预设（大小写不敏感，与 CLI/UI 的输入习惯一致）。
 pub fn builtin(name: &str) -> Option<&'static BuiltinPreset> {
     BUILTIN_PRESETS
@@ -69,7 +95,14 @@ pub fn builtin(name: &str) -> Option<&'static BuiltinPreset> {
 
 /// 全部内置预设的名字，供 `preset.list` 使用。
 pub fn builtin_names() -> Vec<&'static str> {
-    BUILTIN_PRESETS.iter().map(|preset| preset.name).collect()
+    let mut names = vec![DEFAULT_PRESET_NAME];
+    names.extend(BUILTIN_PRESETS.iter().map(|preset| preset.name));
+    names
+}
+
+/// 名字是不是直通预设。
+pub fn is_default_preset(name: &str) -> bool {
+    name.eq_ignore_ascii_case(DEFAULT_PRESET_NAME)
 }
 
 #[cfg(test)]

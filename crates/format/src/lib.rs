@@ -323,7 +323,10 @@ pub mod autostart;
 pub mod builtin;
 pub mod config;
 pub mod fac;
-pub use builtin::{BUILTIN_PRESETS, BuiltinPreset, builtin, builtin_names};
+pub use builtin::{
+    BUILTIN_PRESETS, BuiltinPreset, DEFAULT_PRESET_NAME, builtin, builtin_names,
+    default_preset_settings, is_default_preset,
+};
 pub use config::{
     Config, ConfigSource, UiConfig, load_config, load_or_default, load_or_default_with_ui,
     save_config,

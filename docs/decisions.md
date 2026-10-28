@@ -429,3 +429,24 @@ Ctrl-C 或 `voxficere-cli app.quit` 退出。
 
 **代价**：字体外观随系统变（不同发行版字形/字重不同），没有「确定性截图」；CI 里有一个
 「系统有汉字字体就断言装上且覆盖汉字」的回归测试，精简系统上会打印跳过而不是失败。
+
+## ADR-0033：内置直通预设 `Default`（原始音频）
+
+**决定**：`voxficere-format` 内置一个不出现在 `.fac` 里的预设 `Default`，语义是
+「原始音频、不做任何处理」：`power = false`、五个效果全 0、EQ 关且各段增益归零、
+master gain / balance / volume leveling 全 0 dB；`output_device` 不由预设携带。
+`preset.load` 解析顺序是「用户预设文件 → 内置 `Default` → 12 个 Bonus `.fac`」，
+名字大小写不敏感。
+
+**为什么不新增 `bypass` 字段**：`power = false` 在本仓已经是「直通」的官方定义
+（`Settings::power` 的注释、`Processor::process` 里的提前返回、`--power off` 的
+参考实现对拍都是它）。再开一个 `bypass` 会引入两个表达同一件事的开关，还要定义
+两者冲突时的优先级。所以直通预设只是「一组参数值」，不是新机制。
+
+**为什么不改出厂默认**：出厂值仍是 ADR-0029 的 Fidelity 5.0（对齐 FxSound 首次
+启动的界面状态）。`Default` 是给「想听原始声音」的人一个一键入口，不是默认行为。
+
+**代价**：`Default` 与 12 个 Bonus 预设不同源（不是 `.fac` 原文），所以它多一条
+Rust 侧构造逻辑；命中它时 `preset.load` 返回的 `name` 固定是 `Default`（用户传入
+的其他大小写不回声）。另外用户如果自己把预设存成 `default.vxf`，文件优先 —— 这是
+故意的，避免内置名字占住用户的名字空间。

@@ -79,6 +79,8 @@ bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stag
       见 ADR-0027）
 - [x] 首次启动套用默认预设（`Settings::default()` 即出厂预设：Fidelity 5.0、其余
       效果 0、EQ 关，见 ADR-0029；配置为空时套用它并立刻落盘）
+- [x] 内置直通预设 `Default`（原始音频、完全不做处理：`power = false` + 全部参数
+      归零，见 ADR-0033；`preset.list` 里排在 `builtin` 首位，用户同名预设文件优先）
 - [x] 中英文案（`assets/strings/{zh_CN,en_US}.toml` 编进二进制；按 `VOXFICERE_LANG` →
       `LC_ALL` → `LANG` 探测；界面可切换，`ui.set_language` 把选择写进
       `config.toml` 的 `[ui] language`，见 ADR-0028）

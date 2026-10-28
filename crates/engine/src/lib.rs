@@ -180,8 +180,23 @@ impl Engine {
             }
             "preset.load" => {
                 let args: PresetName = parse(params)?;
+                // 用户自己的同名预设优先：他可以把 "Default" 存成自己的参数组合。
                 let dir = self.presets_dir()?;
                 let path = preset_path(&dir, &args.name)?;
+                // 没有同名文件时的内置直通预设「原始音频」：关掉处理并清空全部参数。
+                if !path.is_file() && voxficere_format::is_default_preset(&args.name) {
+                    let device = self.settings.output_device.clone();
+                    let applied = voxficere_format::default_preset_settings(device);
+                    self.update(|settings| {
+                        *settings = applied.clone();
+                        Some(())
+                    })?;
+                    return Ok(json!({
+                        "name": voxficere_format::DEFAULT_PRESET_NAME,
+                        "kind": "builtin",
+                        "revision": self.revision,
+                    }));
+                }
                 if !path.is_file()
                     && let Some(builtin) = voxficere_format::builtin(&args.name)
                 {
@@ -941,7 +956,9 @@ mod tests {
         let listed = engine.execute("preset.list", json!({})).unwrap();
         assert!(listed["presets"].as_array().unwrap().is_empty());
         let builtin = listed["builtin"].as_array().unwrap();
-        assert_eq!(builtin.len(), 12);
+        // 12 个上游 Bonus 预设 + 1 个内置直通预设。
+        assert_eq!(builtin.len(), 13);
+        assert_eq!(builtin[0], json!("Default"));
         assert!(builtin.iter().any(|name| name == "Jazz"));
     }
 
@@ -963,6 +980,76 @@ mod tests {
         engine
             .execute("preset.load", json!({ "name": "trap" }))
             .unwrap();
+    }
+
+    #[test]
+    fn preset_load_default_is_passthrough() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = Engine::new();
+        engine.set_presets_dir(dir.path());
+        engine.set_devices(vec![DeviceInfo {
+            name: "alsa_output.usb-card".to_owned(),
+            description: "USB 声卡".to_owned(),
+            is_default: true,
+        }]);
+        engine
+            .execute("device.select", json!({ "name": "alsa_output.usb-card" }))
+            .unwrap();
+
+        // 先把参数调脏，确认 Default 会把它们清回去。
+        engine
+            .execute("dsp.set_effect", json!({ "effect": "bass", "value": 7.5 }))
+            .unwrap();
+        engine
+            .execute("dsp.set_master_gain", json!({ "db": 6.0 }))
+            .unwrap();
+        engine
+            .execute("dsp.set_eq_band", json!({ "index": 3, "gain_db": 5.0 }))
+            .unwrap();
+
+        let loaded = engine
+            .execute("preset.load", json!({ "name": "default" }))
+            .unwrap();
+        assert_eq!(loaded["name"], json!("Default"));
+        assert_eq!(loaded["kind"], json!("builtin"));
+
+        let settings = engine.settings();
+        // 直通 = 关掉总线开关，其余参数全部归零。
+        assert!(!settings.power, "Default 必须把处理关掉");
+        for effect in Effect::ALL {
+            assert_eq!(settings.effects.get(effect), 0.0, "{effect:?} 没有归零");
+        }
+        assert!(!settings.eq.on);
+        assert!(settings.eq.bands.iter().all(|band| band.gain_db == 0.0));
+        assert_eq!(settings.master_gain_db, 0.0);
+        assert_eq!(settings.balance_db, 0.0);
+        assert_eq!(settings.volume_leveling_db, 0.0);
+        // 预设不携带本机设备选择。
+        assert_eq!(
+            settings.output_device.as_deref(),
+            Some("alsa_output.usb-card")
+        );
+    }
+
+    #[test]
+    fn user_preset_named_default_wins_over_builtin() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = Engine::new();
+        engine.set_presets_dir(dir.path());
+
+        engine
+            .execute("dsp.set_effect", json!({ "effect": "bass", "value": 4.0 }))
+            .unwrap();
+        engine
+            .execute("preset.save", json!({ "name": "Default" }))
+            .unwrap();
+        engine
+            .execute("preset.load", json!({ "name": "Default" }))
+            .unwrap();
+
+        // 落到用户文件：处理仍开着、参数是存下来的那份，而不是直通。
+        assert!(engine.settings().power);
+        assert!((engine.settings().effects.get(Effect::Bass) - 4.0).abs() < 1e-6);
     }
 
     #[test]
