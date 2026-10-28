@@ -177,6 +177,13 @@ pub mod paths {
         Ok(xdg("XDG_CONFIG_HOME", ".config")?.join("voxficere"))
     }
 
+    /// 用户级自启文件：`$XDG_CONFIG_HOME/autostart/voxficere.desktop`。
+    pub fn autostart_file() -> Result<PathBuf, FormatError> {
+        Ok(xdg("XDG_CONFIG_HOME", ".config")?
+            .join("autostart")
+            .join("voxficere.desktop"))
+    }
+
     /// 配置文件。
     pub fn config_file() -> Result<PathBuf, FormatError> {
         Ok(config_dir()?.join("config.toml"))
@@ -312,6 +319,7 @@ mod tests {
     }
 }
 
+pub mod autostart;
 pub mod builtin;
 pub mod config;
 pub mod fac;

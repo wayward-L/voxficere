@@ -63,6 +63,7 @@ UI、CLI、控制通道、将来的 MCP 都是它的客户端。
 | `stream.status` | 有无流经过我们、延迟估计、xrun 计数 |
 | `spectrum.get` | 频谱数据 |
 | `ui.show` / `ui.set_language` / `app.quit` | 生命周期与界面语言（`[ui] language`） |
+| `app.autostart` | 写/删 `~/.config/autostart/voxficere.desktop`（ADR-0031） |
 
 ## 控制通道协议
 

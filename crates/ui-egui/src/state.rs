@@ -28,6 +28,8 @@ pub struct EngineSnapshot {
     pub output_device: Option<String>,
     /// 引擎记住的界面语言标签（`None` = 跟随系统）。
     pub ui_language: Option<String>,
+    /// 是否已设置开机自启（以自启文件存在为准）。
+    pub autostart: bool,
     /// 状态修订号，用来判断是否需要重画。
     pub revision: u64,
 }
@@ -44,6 +46,7 @@ impl Default for EngineSnapshot {
             bands: Vec::new(),
             output_device: None,
             ui_language: None,
+            autostart: false,
             revision: 0,
         }
     }
@@ -67,6 +70,10 @@ impl EngineSnapshot {
                 .get("ui_language")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            autostart: object
+                .get("autostart")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             revision: object.get("revision").and_then(Value::as_u64).unwrap_or(0),
             ..Self::default()
         };
@@ -180,6 +187,11 @@ pub fn set_language(tag: &str) -> Command {
     }
 }
 
+/// 开关开机自启。
+pub fn set_autostart(enabled: bool) -> Command {
+    Command::new("app.autostart", serde_json::json!({ "enabled": enabled }))
+}
+
 pub fn status() -> Command {
     Command::new("app.status", Value::Null)
 }
@@ -202,6 +214,8 @@ mod tests {
             "output_device": "null-sink",
             "effects": { "fidelity": 5.0, "ambience": 2.0, "bass": 6.0 },
             "bands": [{ "frequency_hz": 62.5, "gain_db": 3.0 }],
+            "autostart": true,
+            "ui_language": "zh_CN",
         });
         let snapshot = EngineSnapshot::from_status(&result).expect("能解析");
         assert!(!snapshot.power);
@@ -214,6 +228,8 @@ mod tests {
         assert_eq!(snapshot.effects[Effect::Bass.index()], 6.0);
         assert_eq!(snapshot.effects[Effect::Surround.index()], 0.0);
         assert_eq!(snapshot.bands, vec![(62.5, 3.0)]);
+        assert!(snapshot.autostart);
+        assert_eq!(snapshot.ui_language.as_deref(), Some("zh_CN"));
     }
 
     #[test]
@@ -222,11 +238,14 @@ mod tests {
         assert!(snapshot.power);
         assert_eq!(snapshot.master_gain_db, 0.0);
         assert!(snapshot.bands.is_empty());
+        assert!(!snapshot.autostart, "未知字段时自启按关闭处理");
         assert!(EngineSnapshot::from_status(&json!(null)).is_none());
     }
 
     #[test]
     fn commands_carry_the_expected_payload() {
+        assert_eq!(set_autostart(true).id, "app.autostart");
+        assert_eq!(set_autostart(false).params, json!({ "enabled": false }));
         assert_eq!(set_power(true).id, "dsp.set_power");
         assert_eq!(set_power(false).params, json!({ "power": false }));
         assert_eq!(

@@ -250,6 +250,15 @@ impl eframe::App for VoxficereApp {
                     self.call(state::set_power(power));
                 }
                 ui.separator();
+                // 自启写的是用户级 ~/.config/autostart，不碰系统目录。
+                let mut autostart = self.snapshot.autostart;
+                if ui
+                    .checkbox(&mut autostart, self.strings.autostart.as_str())
+                    .changed()
+                {
+                    self.call(state::set_autostart(autostart));
+                }
+                ui.separator();
                 ui.label(if self.client.is_some() {
                     self.strings.connected.as_str()
                 } else {

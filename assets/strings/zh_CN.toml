@@ -2,6 +2,7 @@
 # 简体中文界面文案。键名与 `crates/ui-egui/src/i18n.rs` 的 `Strings` 字段一一对应。
 language = "zh_CN"
 processing = "启用处理"
+autostart = "开机自启"
 connected = "引擎已连接"
 disconnected = "引擎未连接"
 reconnect = "重连"

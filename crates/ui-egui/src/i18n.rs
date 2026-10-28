@@ -61,6 +61,8 @@ pub struct Strings {
     pub language: String,
     /// 总开关标签。
     pub processing: String,
+    /// 「开机自启」开关。
+    pub autostart: String,
     /// 已连接。
     pub connected: String,
     /// 未连接。
@@ -153,6 +155,7 @@ fn fallback() -> Strings {
     Strings {
         language: "en_US".to_owned(),
         processing: "Enable processing".to_owned(),
+        autostart: "Start at login".to_owned(),
         connected: "Engine connected".to_owned(),
         disconnected: "Engine not connected".to_owned(),
         reconnect: "Reconnect".to_owned(),

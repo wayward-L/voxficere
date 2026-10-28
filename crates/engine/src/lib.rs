@@ -36,6 +36,8 @@ pub struct Engine {
     dirty: bool,
     /// 界面语言偏好（`None` = 跟随系统）；与声音无关，但同样写进 config.toml。
     ui_language: Option<String>,
+    /// 用户级自启文件路径（`None` = 不碰磁盘，测试与 `--command` 用）。
+    autostart_path: Option<std::path::PathBuf>,
 }
 
 impl Default for Engine {
@@ -57,6 +59,7 @@ impl Engine {
             config_path: None,
             dirty: false,
             ui_language: None,
+            autostart_path: voxficere_format::autostart::autostart_file().ok(),
         }
     }
 
@@ -75,6 +78,7 @@ impl Engine {
             config_path: None,
             dirty: true,
             ui_language: None,
+            autostart_path: voxficere_format::autostart::autostart_file().ok(),
         })
     }
 
@@ -128,6 +132,18 @@ impl Engine {
                     self.dirty = true;
                 }
                 Ok(json!({ "ui_language": self.ui_language }))
+            }
+            "app.autostart" => {
+                let args: SetAutostart = parse(params)?;
+                let Some(path) = self.autostart_path.clone() else {
+                    return Err(CommandError::Rejected(
+                        "当前环境没有可写的配置目录，无法设置开机自启".to_owned(),
+                    ));
+                };
+                voxficere_format::autostart::set_enabled_at(&path, args.enabled).map_err(
+                    |error| CommandError::Rejected(format!("写入自启文件失败：{error}")),
+                )?;
+                Ok(json!({ "autostart": args.enabled }))
             }
             "device.select" => {
                 let args: SelectDevice = parse(params)?;
@@ -379,6 +395,7 @@ impl Engine {
             "eq_on": self.settings.eq.on,
             "bands": bands,
             "ui_language": self.ui_language,
+            "autostart": self.autostart_enabled(),
             "devices": self.devices_json(),
             "stats": {
                 "active_streams": self.stats.active_streams,
@@ -408,6 +425,23 @@ impl Engine {
     }
 
     /// 指定配置文件路径（`None` = 不落盘）。
+    /// 当前自启是否启用（以文件存在为准）。
+    pub fn autostart_enabled(&self) -> bool {
+        self.autostart_path
+            .as_deref()
+            .is_some_and(voxficere_format::autostart::is_enabled_at)
+    }
+
+    /// 自启文件路径（`None` 表示不落盘）。
+    pub fn autostart_path(&self) -> Option<&std::path::Path> {
+        self.autostart_path.as_deref()
+    }
+
+    /// 覆盖自启文件路径（测试用）。
+    pub fn set_autostart_path(&mut self, path: Option<std::path::PathBuf>) {
+        self.autostart_path = path;
+    }
+
     pub fn set_config_path(&mut self, path: Option<std::path::PathBuf>) {
         self.config_path = path;
     }
@@ -618,6 +652,12 @@ struct SetLanguage {
     language: Option<String>,
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct SetAutostart {
+    /// `true` 写自启文件，`false` 删掉。
+    enabled: bool,
+}
+
 /// 界面语言白名单（与 `crates/ui-egui/src/i18n.rs` 的 `Language::tag` 一致）。
 const UI_LANGUAGES: [&str; 2] = ["zh_CN", "en_US"];
 
@@ -665,12 +705,39 @@ pub fn limits() -> Value {
         "num_bands": EQ_BAND_COUNTS,
         "device_select": "name 为 null 表示跟随系统默认设备",
         "ui_language": UI_LANGUAGES,
+        "app_autostart": "enabled 为 bool；写 $XDG_CONFIG_HOME/autostart/voxficere.desktop",
     })
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    #[test]
+    fn autostart_command_writes_and_removes_the_desktop_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("autostart").join("voxficere.desktop");
+        let mut engine = Engine::new();
+        engine.set_autostart_path(Some(path.clone()));
+        assert!(!engine.autostart_enabled());
+
+        let result = engine
+            .execute("app.autostart", serde_json::json!({ "enabled": true }))
+            .unwrap();
+        assert_eq!(result["autostart"], serde_json::json!(true));
+        assert!(path.is_file());
+        assert!(engine.autostart_enabled());
+        assert_eq!(
+            engine.execute("app.status", serde_json::json!({})).unwrap()["autostart"],
+            serde_json::json!(true)
+        );
+
+        engine
+            .execute("app.autostart", serde_json::json!({ "enabled": false }))
+            .unwrap();
+        assert!(!path.exists());
+        assert!(!engine.autostart_enabled());
+    }
 
     #[test]
     fn settings_changes_reach_the_audio_queue() {

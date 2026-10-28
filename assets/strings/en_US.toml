@@ -2,6 +2,7 @@
 # English UI strings. Keys mirror the `Strings` fields in `crates/ui-egui/src/i18n.rs`.
 language = "en_US"
 processing = "Enable processing"
+autostart = "Start at login"
 connected = "Engine connected"
 disconnected = "Engine not connected"
 reconnect = "Reconnect"
