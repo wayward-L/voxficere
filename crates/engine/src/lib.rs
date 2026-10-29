@@ -973,7 +973,9 @@ mod tests {
     fn cli_device_overrides_persisted_choice() {
         let mut engine = Engine::new();
         engine.set_devices(sample_devices());
-        engine.execute("device.select", json!({"name": "bluez_output.b"})).unwrap();
+        engine
+            .execute("device.select", json!({"name": "bluez_output.b"}))
+            .unwrap();
         // 命令行给的是另一台设备：直接覆盖，且不做列表校验（扫描可能还没完成）。
         engine.set_output_device(Some("alsa_output.z".to_owned()));
         assert_eq!(engine.output_device(), Some("alsa_output.z"));
