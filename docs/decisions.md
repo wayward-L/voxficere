@@ -450,3 +450,41 @@ master gain / balance / volume leveling 全 0 dB；`output_device` 不由预设�
 Rust 侧构造逻辑；命中它时 `preset.load` 返回的 `name` 固定是 `Default`（用户传入
 的其他大小写不回声）。另外用户如果自己把预设存成 `default.vxf`，文件优先 —— 这是
 故意的，避免内置名字占住用户的名字空间。
+
+## ADR-0034：播放侧交给 session manager 路由；`--device` 权威；采集流常驻处理
+
+**背景**：用户报告两个问题 —— 运行中切换输出设备后处理失效、切回原设备仍失效；
+用板载扬声器时出现「像音频编解码错误」的卡顿爆音，外置 USB 声卡正常。
+
+**决定一：播放流不再自建链路，改用 `target.object = <object.serial>` + `AUTOCONNECT`。**
+`link-factory` 自建 link 要求两端端口都存在，而真实 sink 空闲时 `state=suspended`、
+端口根本没被创建（`pw-link` 报「没有那个文件或目录」），手动建链必然失败。
+WirePlumber 的 `find-defined-target` 只认 `object.serial`（不是设备名、也不是 node
+id），所以属性里写 serial，session manager 会把流连过去并顺带唤醒 sink。
+
+**决定二：带 `node.dont-move = true`。** 我们接管 `default.audio.sink` 之后，「新的
+默认设备」就是我们自己 —— 不加这个属性，session manager 会把播放流搬到虚拟 sink
+上形成自环，结果是「处理过但没有声音」。注意它只挡手动搬流，不挡 follow-default
+策略，所以 serial 必须显式给出。
+
+**决定三：`--device` 优先于持久化配置；选中设备消失时回落并提示。**
+`config.toml` 里的 `output_device` 是「上次用的」，命令行是「这次要用的」，后者必须赢；
+否则第一个 tick 就会把播放流重建到配置里的旧设备上（实测被 `null-sink` 压过）。
+设备拔掉后名字还留在配置里会让「想要 ≠ 当前」每 tick 成立，从而反复重建播放流 ——
+这正是持续卡顿的来源，所以 `reconcile_output_device()` 会把它回落成「跟随系统默认」
+并打印一行提示，等用户重新选择。
+
+**决定四：采集流加 `node.always-process=true` / `node.pause-on-idle=false`。**
+播放流是 TRIGGER 驱动的（只由采集回调触发，保证两端节拍一致）。但采集流在没有客户端
+写入时会被 PipeWire 挂起，于是播放流跟着停、硬件链路反复中断 —— 每次启停一声咔哒，
+板载模拟输出尤其明显。让采集流常驻处理（静音时也产出零样本）后，实测没有客户端、
+以及播放停止 6 秒后，两个流都保持 `running`。
+
+**代价**：播放流不再自建链路，路由完全依赖 session manager 的 target 语义（换成别的
+session manager 需重新验证）；采集流常驻意味着闲置时也占一个 data-loop 周期（约
+170 µs/次，可忽略）与一点功耗；`reconcile_output_device` 只比对设备名，设备改名会
+被当作「消失」并回落成跟随默认（这是保守选择）。
+
+**未验证**：沙箱没有 `/dev/snd`，爆音只能靠真机听感验收。`pw-top` 的 ALSA `ERR`
+计数在「不经 voxficere 直连板载、同样反复启停」时也是 10，因此它无法区分「我们引入的
+爆音」与「板载自身的启停噪声」，不能作为判据。

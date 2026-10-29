@@ -25,6 +25,11 @@ pub struct Ring {
     read_frame: AtomicUsize,
     dropped_frames: AtomicU64,
     underrun_frames: AtomicU64,
+    /// 稳态之后（环至少被填满过一次）才计入的丢帧/欠载，用来区分启动期与运行期。
+    late_dropped_frames: AtomicU64,
+    late_underrun_frames: AtomicU64,
+    pushed_frames: AtomicU64,
+    pulled_frames: AtomicU64,
 }
 
 impl Ring {
@@ -42,6 +47,10 @@ impl Ring {
             read_frame: AtomicUsize::new(0),
             dropped_frames: AtomicU64::new(0),
             underrun_frames: AtomicU64::new(0),
+            late_dropped_frames: AtomicU64::new(0),
+            late_underrun_frames: AtomicU64::new(0),
+            pushed_frames: AtomicU64::new(0),
+            pulled_frames: AtomicU64::new(0),
         }
     }
 
@@ -89,8 +98,12 @@ impl Ring {
 
         self.write_frame.store(write + frames, Ordering::Release);
         if frames < requested {
-            self.dropped_frames
-                .fetch_add((requested - frames) as u64, Ordering::Relaxed);
+            let missing = (requested - frames) as u64;
+            self.dropped_frames.fetch_add(missing, Ordering::Relaxed);
+            if self.pushed_frames.load(Ordering::Relaxed) >= self.capacity_frames as u64 {
+                self.late_dropped_frames
+                    .fetch_add(missing, Ordering::Relaxed);
+            }
         }
         frames
     }
@@ -124,8 +137,12 @@ impl Ring {
 
         self.read_frame.store(read + frames, Ordering::Release);
         if frames < requested {
-            self.underrun_frames
-                .fetch_add((requested - frames) as u64, Ordering::Relaxed);
+            let missing = (requested - frames) as u64;
+            self.underrun_frames.fetch_add(missing, Ordering::Relaxed);
+            if self.pulled_frames.load(Ordering::Relaxed) >= self.capacity_frames as u64 {
+                self.late_underrun_frames
+                    .fetch_add(missing, Ordering::Relaxed);
+            }
         }
         frames
     }
@@ -138,6 +155,16 @@ impl Ring {
     /// 累计欠载帧数（缓冲读空）。
     pub fn underrun_frames(&self) -> u64 {
         self.underrun_frames.load(Ordering::Relaxed)
+    }
+
+    /// 稳态运行期（环被填满过之后）的丢帧数。
+    pub fn late_dropped_frames(&self) -> u64 {
+        self.late_dropped_frames.load(Ordering::Relaxed)
+    }
+
+    /// 稳态运行期的欠载帧数。
+    pub fn late_underrun_frames(&self) -> u64 {
+        self.late_underrun_frames.load(Ordering::Relaxed)
     }
 
     /// 清空缓冲（重建播放流时用，避免放出旧内容）。

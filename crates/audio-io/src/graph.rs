@@ -109,6 +109,12 @@ struct Shared {
     devices: RefCell<Vec<DeviceInfo>>,
     /// global id → 节点名，用于判断「消失的是不是我们正在用的那个」。
     node_names: RefCell<HashMap<u32, String>>,
+    /// global id → `object.serial`。WirePlumber 的 `target.object` 只认这个数，
+    /// 不认节点名（见 ADR-0018/0034）。
+    node_serials: RefCell<HashMap<u32, u32>>,
+    /// 本次播放流是不是交给 session manager 路由（`target.object` 路径）。
+    /// 是的话就不再自己建 link，免得两条链重复。
+    session_routed: Cell<bool>,
     metadata: RefCell<Option<DefaultMetadataWatch>>,
     /// 采集到的帧数（单调递增，控制侧用它算「有没有流」）。
     captured_frames: AtomicU64,
@@ -198,6 +204,8 @@ impl AudioGraph {
             default_sink: RefCell::new(None),
             devices: RefCell::new(Vec::new()),
             node_names: RefCell::new(HashMap::new()),
+            node_serials: RefCell::new(HashMap::new()),
+            session_routed: Cell::new(false),
             metadata: RefCell::new(None),
             captured_frames: AtomicU64::new(0),
             played_frames: AtomicU64::new(0),
@@ -341,6 +349,23 @@ impl AudioGraph {
         self.shared.previous_default.borrow().clone()
     }
 
+    /// 运行中把渲染目标换到另一台设备（`None` = 跟随系统默认）。
+    ///
+    /// 换目标要重建播放流：`target.object` 只在建流时生效，且新设备可能需要
+    /// session manager 把它从 suspended 唤醒。
+    pub fn set_output_target(&self, target: Option<String>) {
+        if self.shared.target.borrow().as_deref() == target.as_deref() {
+            return;
+        }
+        self.shared.target.replace(target);
+        rebuild_playback(&self.shared);
+        if self.shared.playback.borrow().is_none()
+            && let Some(error) = self.shared.last_error.borrow().clone()
+        {
+            eprintln!("voxficere: 切换输出设备失败：{error}");
+        }
+    }
+
     /// 当前目标 sink 名（`None` = 跟随系统默认）。
     pub fn target_sink(&self) -> Option<String> {
         self.shared.target.borrow().clone()
@@ -365,12 +390,33 @@ impl AudioGraph {
         self.shared.captured_frames.load(Ordering::Relaxed)
     }
 
+    /// 因环形缓冲满而被丢弃的帧数（诊断用）。
+    pub fn dropped_frames(&self) -> u64 {
+        self.shared.ring.dropped_frames()
+    }
+
+    /// 因环形缓冲空而补静音的次数（诊断用）。
+    pub fn underruns(&self) -> u64 {
+        self.shared.ring.underrun_frames()
+    }
+
+    /// 稳态期的丢帧数（诊断用）。
+    pub fn late_dropped_frames(&self) -> u64 {
+        self.shared.ring.late_dropped_frames()
+    }
+
+    /// 稳态期的欠载帧数（诊断用）。
+    pub fn late_underruns(&self) -> u64 {
+        self.shared.ring.late_underrun_frames()
+    }
+
     /// 播出的总帧数（诊断用）。
     pub fn played_frames(&self) -> u64 {
         self.shared.played_frames.load(Ordering::Relaxed)
     }
 
     /// 播放流重建次数（诊断用）。
+    /// 运行中把渲染目标换到另一台设备（`None` = 跟随系统默认）。
     pub fn rebuilds(&self) -> u64 {
         self.shared.rebuilds.load(Ordering::Relaxed)
     }
@@ -448,6 +494,13 @@ fn on_global(shared: &Rc<Shared>, global: &pw::registry::GlobalObject<&spa::util
         .node_names
         .borrow_mut()
         .insert(global.id, name.clone());
+    if let Some(serial) = global
+        .props
+        .and_then(|properties| properties.get("object.serial"))
+        .and_then(|value| value.parse::<u32>().ok())
+    {
+        shared.node_serials.borrow_mut().insert(global.id, serial);
+    }
 
     let is_default = shared.default_sink.borrow().as_deref() == Some(name.as_str());
     let mut devices = shared.devices.borrow_mut();
@@ -538,6 +591,9 @@ fn attach_default_metadata(
                 for device in shared_property.devices.borrow_mut().iter_mut() {
                     device.is_default = parsed.as_deref() == Some(device.name.as_str());
                 }
+                // 用户在系统里换了默认设备：新流会被直接送到那个设备，绕过我们。
+                // 所以记下它当新的渲染目标，再把默认输出抢回来。
+                follow_default_change(&shared_property, parsed);
             }
             0
         })
@@ -546,6 +602,26 @@ fn attach_default_metadata(
     shared
         .metadata
         .replace(Some(DefaultMetadataWatch { listener, metadata }));
+}
+
+/// 系统默认设备被换掉时，跟着换渲染目标并重新接管默认输出。
+fn follow_default_change(shared: &Rc<Shared>, parsed: Option<String>) {
+    if !shared.owns_default.get() {
+        return;
+    }
+    let Some(name) = parsed else {
+        return;
+    };
+    if name == VIRTUAL_SINK_NAME {
+        // 我们自己写进去的回显，忽略。
+        return;
+    }
+    shared.known_previous.replace(Some(name.clone()));
+    shared.previous_default.replace(Some(name));
+    shared.target.replace(None);
+    shared.wired.replace(None);
+    rebuild_playback(shared);
+    adopt_default(shared);
 }
 
 /// 把系统默认输出临时指向虚拟 sink。
@@ -606,6 +682,7 @@ fn rebuild_playback(shared: &Rc<Shared>) {
         let _ = shared.core.destroy_object(link);
     }
     shared.wired.replace(None);
+    shared.session_routed.set(false);
     shared.playback_node.set(0);
 
     // 旧播放流的 global_remove 可能还没到，先清掉它的节点名与端口，
@@ -694,6 +771,12 @@ fn build_capture(
     props.insert(*pw::keys::NODE_GROUP, shared.group.clone());
     props.insert(*pw::keys::NODE_LINK_GROUP, shared.link_group.clone());
     props.insert(*pw::keys::NODE_WANT_DRIVER, "true");
+    // 没有客户端往虚拟 sink 写数据时，PipeWire 会把这条采集流挂起（Paused），
+    // 于是它不再触发播放流 → 硬件那边欠载，一停一启就是「咔」一声（板载模拟
+    // 输出尤其明显，USB 音频接口往往无所谓）。让采集流常驻处理，静音时也照样
+    // 产出零样本，播放流就一直有节拍，硬件链路不会反复中断。
+    props.insert("node.always-process", "true");
+    props.insert("node.pause-on-idle", "false");
     let stream = pw::stream::StreamRc::new(core.clone(), VIRTUAL_SINK_NAME, props)
         .map_err(|error| AudioIoError::Graph(error.to_string()))?;
 
@@ -823,6 +906,10 @@ fn pick_ports(shared: &Shared, node: u32, is_input: bool) -> Option<Vec<u32>> {
 /// 把流一律接到默认设备（`pw-cat --target` 也一样）。改用 `link-factory` 直接建链路，
 /// 结果确定，也不依赖用户的 WirePlumber 配置。
 fn maybe_wire(shared: &Rc<Shared>) {
+    if shared.session_routed.get() {
+        // 交给 session manager 了：它会建链，也会把目标节点唤醒。
+        return;
+    }
     let target = render_target(shared);
     let target_id = target
         .as_deref()
@@ -894,21 +981,44 @@ fn build_playback(
         *pw::keys::MEDIA_CLASS => "Stream/Output/Audio",
         *pw::keys::NODE_NAME => OUTPUT_STREAM_NAME,
     };
-    // 我们靠 capture 回调主动 trigger_process 推数据，因此要显式声明 TRIGGER。
-    props.insert(*pw::keys::NODE_TRIGGER, "true");
-    if let Some(target) = &target {
-        props.insert(*pw::keys::TARGET_OBJECT, target.clone());
-    }
-
-    let stream = pw::stream::StreamRc::new(core.clone(), OUTPUT_STREAM_NAME, props)
-        .map_err(|error| AudioIoError::Graph(error.to_string()))?;
-
-    // 指定的目标设备如果已经出现在 registry 里，就直接按 node id 连接：这条路径
-    // 不经过 session manager 的策略，路由结果是确定的；否则退回 target.object
-    // 让 session manager 自己挑。
+    // 路由方式一（首选）：把 `target.object` 设成目标节点的 `object.serial`，
+    // 让 WirePlumber 建链。它能顺手把空闲的硬件 sink 唤醒——自己建 link 时
+    // 节点仍 suspended、端口还不存在，链路就建不起来（板载声卡上听不到声、
+    // 或者接上后周期性卡顿，就是这个原因）。
     let target_id = target
         .as_ref()
         .and_then(|name| lookup_node_id(shared, name));
+    let target_serial = target_id.and_then(|id| shared.node_serials.borrow().get(&id).copied());
+    if std::env::var_os("VOXFICERE_ROUTE_DEBUG").is_some() {
+        eprintln!(
+            "DBG route target={:?} id={:?} serial={:?} default={:?}",
+            target,
+            target_id,
+            target_serial,
+            shared.default_sink.borrow()
+        );
+    }
+    if let Some(serial) = target_serial {
+        props.insert(*pw::keys::TARGET_OBJECT, serial.to_string());
+        // 没有这一条，WirePlumber 的 allow-moving-streams 会在默认设备变化时
+        // 把这个流搬到新的默认设备上（默认设备正是我们自己的虚拟 sink →
+        // 自环、实际不出声）。实测 `target.object` + `node.dont-move` 的流会
+        // 一直停在目标设备上，即使系统默认输出被反复改。
+        props.insert("node.dont-move", "true");
+        shared.session_routed.set(true);
+    }
+
+    props.insert(*pw::keys::NODE_TRIGGER, "true");
+    let stream = pw::stream::StreamRc::new(core.clone(), OUTPUT_STREAM_NAME, props)
+        .map_err(|error| AudioIoError::Graph(error.to_string()))?;
+
+    // 路由方式二（兜底）：目标序列号拿不到时按 node id 连接，再由 `maybe_wire`
+    // 自己建链路。代价是拿不到 session manager 的节点唤醒逻辑。
+    let connect_id = if shared.session_routed.get() {
+        None
+    } else {
+        target_id
+    };
 
     let data = PlaybackData {
         shared: shared.clone(),
@@ -937,8 +1047,8 @@ fn build_playback(
     stream
         .connect(
             spa::utils::Direction::Output,
-            target_id,
-            playback_flags(),
+            connect_id,
+            playback_flags(shared.session_routed.get()),
             &mut params,
         )
         .map_err(|error| AudioIoError::Graph(format!("连接播放流失败: {error}")))?;
@@ -954,12 +1064,20 @@ fn build_playback(
 
 /// 有明确目标时不要 `AUTOCONNECT`：否则 session manager 会把流重新接到默认设备，
 /// 把我们刚指定的路由覆盖掉。没有目标时才交给 session manager 挑默认设备。
-fn playback_flags() -> pw::stream::StreamFlags {
-    // 永远不 AUTOCONNECT：系统默认输出此刻是虚拟 sink，自动连过去就成环了。
-    // 播放流的路由全部由 `maybe_wire` 按端口显式建立。
-    pw::stream::StreamFlags::MAP_BUFFERS
+fn playback_flags(session_routed: bool) -> pw::stream::StreamFlags {
+    // TRIGGER：播放流只在采集流推进后由我们显式驱动，保证两端的节拍一致；
+    // 去掉它播放流会自己跑在硬件时钟上，环缓冲长期见底（实测 19 万样本欠载）。
+    let base = pw::stream::StreamFlags::MAP_BUFFERS
         | pw::stream::StreamFlags::RT_PROCESS
-        | pw::stream::StreamFlags::TRIGGER
+        | pw::stream::StreamFlags::TRIGGER;
+    if session_routed {
+        // 有了 `target.object`，让 session manager 连到那台设备；这不会成环，
+        // 因为目标是真实 sink，不是我们自己的虚拟 sink。
+        base | pw::stream::StreamFlags::AUTOCONNECT
+    } else {
+        // 兜底路径不自动连：系统默认输出此刻是虚拟 sink，自动连过去就成环了。
+        base
+    }
 }
 
 /// 只记异常状态变化，避免刷屏（这不是 RT 路径，但保持无副作用）。
@@ -1029,11 +1147,21 @@ impl PlaybackData {
             return;
         };
 
+        // 播放侧的 `size` 是图这一周期**要**的字节数，`data()` 给的是缓冲区上限。
+        // 两者在硬件周期小于缓冲区时并不相等（HDA 常是 8192 的缓冲、1024 的周期），
+        // 按上限填会让一个周期多送出几倍样本，表现为爆音。
+        let requested = data.chunk().size() as usize;
         let frames = {
             let Some(raw) = data.data() else {
                 return;
             };
-            let frames = (raw.len() / frame_bytes).min(self.scratch.len() / channels);
+            let frames = if requested >= frame_bytes {
+                requested / frame_bytes
+            } else {
+                raw.len() / frame_bytes
+            }
+            .min(raw.len() / frame_bytes)
+            .min(self.scratch.len() / channels);
             let samples = &mut self.scratch[..frames * channels];
             let played = self.shared.ring.pull(samples);
 

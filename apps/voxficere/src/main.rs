@@ -141,8 +141,15 @@ fn run() -> anyhow::Result<ExitCode> {
     // 引擎 → 音频线程的参数通道：无锁队列，音频回调每 quantum 取一次。
     let commands = Arc::new(CommandQueue::new());
     engine.set_command_queue(commands.clone());
+    // `--device` 是命令行显式指定的，必须压过配置里持久化的选择：两者都表示
+    // 「想要的输出设备」，音频主循环每 tick 会把图对齐到引擎里的值；不同步写进
+    // 引擎的话，持久化的旧设备会在第一个 tick 就把 `--device` 覆盖掉。
+    let cli_device = matches.get_one::<String>("device").cloned();
+    if cli_device.is_some() {
+        engine.set_output_device(cli_device.clone());
+    }
     let options = GraphOptions {
-        target_sink: matches.get_one::<String>("device").cloned(),
+        target_sink: cli_device,
         quantum: None,
         previous_default: fallback_previous,
         commands: Some(commands),
@@ -194,6 +201,7 @@ fn run_audio_only(
             engine.set_devices(graph.devices());
             engine.set_stats(graph.stats());
         }
+        sync_output_target(&graph, &engine_handle);
         true
     });
     // `--duration` 到时 `run_until_with` 只是返回，落盘线程还在等，得显式停。
@@ -395,12 +403,36 @@ fn run_audio_thread(
             engine.set_devices(graph.devices());
             engine.set_stats(graph.stats());
         }
+        sync_output_target(&graph, &engine);
         true
     });
     report_stop(&graph);
 }
 
 /// 记录「正在运行」：崩溃后靠它把系统默认输出还原回去。
+/// 让音频图跟着引擎里选定的输出设备走。
+///
+/// `device.select` 只改设置（控制面），真正切流要在这里做：每 tick 比对一次，
+/// 变了就重建播放流并重新建链路。
+///
+/// 顺带纠正「选中的设备已经消失」：设备拔掉/改名后配置里还留着旧名字，不纠正
+/// 就会每 tick 都发现「想要的 ≠ 当前的」而反复重建 → 持续卡顿并最终断掉。
+fn sync_output_target(graph: &AudioGraph, engine: &Arc<Mutex<Engine>>) {
+    let Ok(mut engine) = engine.try_lock() else {
+        return;
+    };
+    if engine.reconcile_output_device() {
+        eprintln!(
+            "{APP_NAME}: 选中的输出设备已不在，改为跟随系统默认（可以先跑 `--restore-default`）"
+        );
+    }
+    let desired = engine.output_device().map(str::to_owned);
+    drop(engine);
+    if desired.as_deref() != graph.target_sink().as_deref() {
+        graph.set_output_target(desired);
+    }
+}
+
 fn record_running_state(graph: &AudioGraph) {
     let state = AudioState::new(std::process::id(), graph.previous_default());
     if let Err(error) = save_audio_state(&state) {
@@ -432,10 +464,14 @@ fn report_devices_list(devices: &[DeviceInfo]) {
 
 fn report_stop(graph: &AudioGraph) {
     eprintln!(
-        "{APP_NAME}: 停止（采集 {} 帧，播放 {} 帧，重建 {} 次{}）",
+        "{APP_NAME}: 停止（采集 {} 帧，播放 {} 帧，重建 {} 次，丢帧 {}，欠载 {} 次采样，稳态丢帧 {} / 稳态欠载 {}{}）",
         graph.captured_frames(),
         graph.played_frames(),
         graph.rebuilds(),
+        graph.dropped_frames(),
+        graph.underruns(),
+        graph.late_dropped_frames(),
+        graph.late_underruns(),
         graph
             .last_error()
             .map(|error| format!("，最近错误：{error}"))

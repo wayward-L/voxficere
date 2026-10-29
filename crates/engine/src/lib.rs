@@ -350,6 +350,41 @@ impl Engine {
         self.settings.power
     }
 
+    /// 当前选定的输出设备（`None` = 跟随系统默认）。
+    pub fn output_device(&self) -> Option<&str> {
+        self.settings.output_device.as_deref()
+    }
+
+    /// 直接设定输出设备（`--device` 与「选中的设备已经消失」都走这里）。
+    ///
+    /// 与 `device.select` 不同，这里不做「必须出现在设备列表里」的校验：CLI 可能
+    /// 在设备扫描完成之前就被调用，校验交给 [`Engine::reconcile_output_device`]。
+    pub fn set_output_device(&mut self, name: Option<String>) {
+        if self.settings.output_device == name {
+            return;
+        }
+        let _ = self.update(|settings| {
+            settings.output_device = name.clone();
+            Some(())
+        });
+    }
+
+    /// 把「选中的设备」对齐到当前设备列表。
+    ///
+    /// 设备拔掉或改名之后配置里还留着旧名字。不纠正的话，音频主循环每个 tick 都会
+    /// 发现「想要的 ≠ 当前的」去重建播放流 —— 声音会持续卡顿并最终彻底断掉。
+    /// 选中的设备不在列表里时回落成「跟随系统默认」，返回是否发生了回落。
+    pub fn reconcile_output_device(&mut self) -> bool {
+        let stale = match self.settings.output_device.as_deref() {
+            Some(name) => !self.devices.iter().any(|device| device.name == name),
+            None => false,
+        };
+        if stale {
+            self.set_output_device(None);
+        }
+        stale
+    }
+
     pub fn set_devices(&mut self, devices: Vec<DeviceInfo>) {
         self.devices = devices;
     }
@@ -911,6 +946,40 @@ mod tests {
             .unwrap();
         assert_eq!(result["selected"], json!(null));
         assert_eq!(engine.revision(), 2);
+    }
+
+    #[test]
+    fn reconcile_drops_device_that_disappeared() {
+        let mut engine = Engine::new();
+        engine.set_devices(sample_devices());
+        engine.set_output_device(Some("bluez_output.b".to_owned()));
+        // 设备还在：不动。
+        assert!(!engine.reconcile_output_device());
+        assert_eq!(engine.output_device(), Some("bluez_output.b"));
+
+        // 蓝牙耳机断开：只剩一个设备，选中项回落成「跟随系统默认」。
+        engine.set_devices(vec![DeviceInfo {
+            name: "alsa_output.a".to_owned(),
+            description: "A".to_owned(),
+            is_default: true,
+        }]);
+        assert!(engine.reconcile_output_device());
+        assert_eq!(engine.output_device(), None);
+        // 已经回落过了，再调一次不应反复触发重建。
+        assert!(!engine.reconcile_output_device());
+    }
+
+    #[test]
+    fn cli_device_overrides_persisted_choice() {
+        let mut engine = Engine::new();
+        engine.set_devices(sample_devices());
+        engine.execute("device.select", json!({"name": "bluez_output.b"})).unwrap();
+        // 命令行给的是另一台设备：直接覆盖，且不做列表校验（扫描可能还没完成）。
+        engine.set_output_device(Some("alsa_output.z".to_owned()));
+        assert_eq!(engine.output_device(), Some("alsa_output.z"));
+        // 这台设备不在列表里（枚举失败/已被拔掉），reconcile 会把陈旧选择纠正掉。
+        assert!(engine.reconcile_output_device());
+        assert_eq!(engine.output_device(), None);
     }
 
     #[test]
