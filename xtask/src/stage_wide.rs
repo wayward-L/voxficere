@@ -2,6 +2,24 @@
 //! 模块级对拍：Rust `Wide` 对 C++ 参考的 `dfx-ref --stage wide`。
 //!
 //! 判据同 `docs/parity-plan.md`：浮点化模块残差 ≤ −120 dBFS。
+//!
+//! # Wide 的实际算法（上游注释里的 Theremino 旗号是幌子）
+//!
+//! `Wide32.c` 的 init 里那套延迟线/色散参数在这一版处理里**完全没被用到**，真正跑的只有
+//! 中置/侧向分解：`mono = (in1+in2)*0.5`、`side = in - mono`，然后
+//! `out = mono*(1-0.3*intensity) + side*(1+3.0*intensity)`。两个增益在循环外用 double
+//! 算完再落 float，所以 Rust 侧也必须保持这个精度顺序，否则 intensity=0.5 时差 1 ULP。
+//!
+//! # 用例为什么要这四种素材
+//!
+//! - `dual-stereo`（左 440 / 右 660 且带相位差）：side 分量最大，intensity 的作用最明显；
+//! - `sine-440`（两声道完全相同）：side 恒为 0，用来证明 intensity **只作用在中置上**，
+//!   不会凭空造出侧向能量；
+//! - `multi`：左右频谱不同，检验分解在宽带信号上的线性；
+//! - `noise`：左右独立噪声，覆盖没有主频时的行为。
+//!
+//! 设置覆盖 intensity 的 0/0.5/1.0 以及 `default`（不 set，用 init 值 0.354331）与
+//! `bypass`（应逐样本直通）。5 × 4 = 20 组。
 
 use std::path::Path;
 use std::process::Command;
@@ -17,10 +35,12 @@ const CHANNELS_USIZE: usize = CHANNELS as usize;
 /// 允许的最大残差（dBFS，相对参考输出的 RMS）。
 const MAX_RESIDUAL_DB: f64 = -120.0;
 
+/// 一组 Wide 参数。
 struct WideCase {
     name: &'static str,
-    /// 负数表示保留上游默认值。
+    /// 负数表示保留上游默认值（init 里是 0.354 331）。
     intensity: f32,
+    /// 直通开关：上游 `bypass_flag` 非零时直接输出原始输入，连分解都不做。
     bypass: bool,
 }
 
@@ -82,6 +102,8 @@ fn frames() -> usize {
     SECONDS * RATE as usize
 }
 
+/// 逐帧调 `left` / `right` 两个闭包拼出交错立体声。四种素材都靠它表达「左右不同」，
+/// 其中 `dual_stereo` 是左右完全独立的两路正弦——最考验 mono/side 分解的一组。
 fn stereo(mut left: impl FnMut(f32) -> f32, mut right: impl FnMut(f32) -> f32) -> Vec<f32> {
     let total = frames();
     let mut out = Vec::with_capacity(total * CHANNELS_USIZE);
@@ -136,6 +158,11 @@ fn noise(_seconds: usize) -> Vec<f32> {
     out
 }
 
+/// 让 `dfx-ref` 跑一组 Wide 参数。
+///
+/// `--wide-bypass` 是布尔开关，只在 `case.bypass` 时下发；intensity 为负同样表示
+/// 「不设、用 init 默认值 0.354331」。Rust 侧 `run_rust` 必须保持同样的下发顺序，
+/// 否则「先设 intensity 再开 bypass」和「先 bypass 再设」在参考里是两种结果。
 fn run_stage(reference: &Path, input: &Path, output: &Path, case: &WideCase) -> anyhow::Result<()> {
     let mut command = Command::new(reference);
     command
@@ -161,6 +188,8 @@ fn run_stage(reference: &Path, input: &Path, output: &Path, case: &WideCase) -> 
     Ok(())
 }
 
+/// 在 Rust 侧重放同一组参数：先设 bypass 再设 intensity（与参考侧下发顺序一致），
+/// 为负表示保持 `Wide::new()` 的默认值。
 fn run_rust(case: &WideCase, samples: &[f32], channels: usize) -> anyhow::Result<Vec<f32>> {
     let mut wide = Wide::new();
     wide.set_bypass(case.bypass);
@@ -200,6 +229,10 @@ fn residual(rms_diff: f64, reference: &[f32]) -> f64 {
     20.0 * (rms_diff / rms).log10()
 }
 
+/// 跑 Wide 模块级对拍：`CASES` 5 组 × `INPUTS` 4 种素材 = 20 组。
+///
+/// 这里只对拍 Wide 单模块；它在播放链里的位置（Lex 之后、bass 之前）与 Play 覆盖的
+/// 参数由 `stage-play` 负责。两层都要绿：单模块对拍证明公式对，链级对拍证明挂接对。
 pub fn run(root: &Path) -> anyhow::Result<()> {
     let reference = ensure_reference(root)?;
     let work = root.join("target/parity/stage-wide");
@@ -208,6 +241,8 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
     let mut worst = f64::NEG_INFINITY;
     let mut failures = Vec::new();
 
+    // 素材同样先写盘、再回读：参考与 Rust 必须吃同一份量化后的样本，
+    // 否则输入差异（−90 dBFS 量级）会直接盖过残差判据。
     for input in INPUTS {
         let path = work.join(format!("in-{}.wav", input.name));
         let samples = (input.render)(SECONDS);

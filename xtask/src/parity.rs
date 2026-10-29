@@ -4,6 +4,36 @@
 //! 这一步只负责「造出可信的标准答案」：确定性的输入、确定性的预设、确定性的输出。
 //! Rust 侧的 `voxficere-dsp` 之后按模块逐个接入比对，接一个模块就把对应用例的
 //! `compared` 标记打开。
+//!
+//! # 现状（与上面那句早期设计的关系）
+//!
+//! `compared` 标记最终没有落地，Rust 侧的比对也没有塞进本模块，而是拆成了
+//! `stage_eq` / `stage_aural` / `stage_wide` / `stage_lex` / `stage_dly8` /
+//! `stage_play` / `stage_spectrum` / `stage_mapping` 各自一条子命令。本模块因此只做两件事：
+//!
+//! 1. 用 `reference/dfx-ref` 跑完整预设（`--preset`）生成一整条链的 golden WAV；
+//! 2. 把这些 WAV 的**指纹**写进 `tests/golden/parity.json`，让 `cargo xtask ci` 能发现
+//!    「参考实现悄悄变了 / golden 生成链路坏了」。
+//!
+//! # 为什么 golden 入库的是指纹而不是 PCM
+//!
+//! 6 个预设 × 4 个输入 × 1 秒 × 48 kHz × 立体声 × f32 ≈ 十几 MB，塞进 git 既慢又无法审阅。
+//! 指纹（峰均比 + 24 个 Goertzel 频段能量 + f32 位模式的 SHA-256）只有几 KB，能定位漂移，
+//! 也足以在 PR 里人眼看出「哪一段能量变了」。完整 WAV 留在 `target/parity/golden/`
+//! （gitignore），需要逐样本排查时再去看。
+//!
+//! # 产物与路径约定
+//!
+//! - 参考实现：`reference/build/cmake/dfx-ref`（不存在就现场 cmake 构建，需要 cmake + g++）；
+//! - 中间产物：`target/parity/`（`in-*.wav`、`presets/*.fac`、`golden/*.wav`）；
+//! - 基线：`tests/golden/parity.json`，只有在确认改动是有意的时候才用 `--update` 重写。
+//!
+//! # `--update` 的正当使用场景
+//!
+//! 只在这三种情况下重写基线：① 参考实现的预期行为确实变了（上游同步、修了参考侧 bug，
+//! 并在提交信息里写清哪一段为什么变）；② 对拍素材/量化规则有意调整；③ 新增用例。
+//! 「CI 红了先 `--update` 一下」是禁止的——那等于把门禁改成橡皮图章，也违反
+//! `AGENTS.md` 的「禁止直接放宽阈值」。正确的顺序永远是：先定性是参考侧还是移植侧的问题。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,6 +79,18 @@ struct Case {
     args: &'static [&'static str],
 }
 
+/// 6 个预设，覆盖「只开一块」到「全开」，用来钉住整条链的 golden。
+///
+/// - `eq-flat`：EQ 打开但全平，验证单位增益时是真正的直通（不是近似）；
+/// - `eq-shape`：三段非零（+6 / −4 / +5 dB），覆盖双二阶段系数计算；
+/// - `eq-off`：EQ 关闭，验证关闭时确实绕过了滤波器；
+/// - `bass`：只开 Bass（`main[5] = 80`、`ints[4] = 1`），`--effect bass=8` 走 setter 改档；
+/// - `fidelity`：只开 Fidelity（`main[0] = 70`、`ints[0] = 1`），`--effect fidelity=8`；
+/// - `fx-all`：全开（五个效果都设了值），覆盖子模块串联后的整体增益与顺序。
+///
+/// 为什么 `args` 里还要 `--effect`：`--preset` 只恢复开关与 EQ 曲线，**不会应用效果值**
+/// ——上游 `savePreset`/`loadPreset` 只认注册表里的开关状态，命令行 setter 设过的东西
+/// 不落盘。不下发 `--effect` 的话，golden 里所有效果都停在默认值，测了等于没测。
 const CASES: &[Case] = &[
     Case {
         name: "eq-flat",
@@ -117,6 +159,18 @@ const CASES: &[Case] = &[
     },
 ];
 
+/// 生成（或核对）golden 指纹。
+///
+/// 流程和顺序都有讲究：
+/// 1. 先写 4 个 `in-*.wav`——**先落盘再让参考读**，保证两侧输入是同一份量化样本；
+/// 2. 每个用例先用 `--save` 生成 `.fac` 预设，再改文本（见 `make_preset`）；
+/// 3. 每 case × 每输入跑一次 `dfx-ref --preset`，读回 WAV 算峰均 + 频段能量 + SHA-256；
+/// 4. 同一条链跑两遍、逐字节比较——**参考实现自己都不确定的话，golden 毫无意义**，
+///    这一步就是为了把「参考侧有随机 / 未初始化状态」挡在入库之前；
+/// 5. `--update` 写基线，否则与已入库的 `tests/golden/parity.json` 做全等比较。
+///
+/// `update = true` 只是「允许重写文件」，不提供任何宽容：前面该失败的地方照样失败。
+/// CI 里永远传 `false`。
 pub fn run(root: &Path, update: bool) -> anyhow::Result<()> {
     let work = root.join("target/parity");
     let golden = work.join("golden");
@@ -210,6 +264,11 @@ pub fn run(root: &Path, update: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 找到（必要时现场构建）C++ 参考实现 `reference/build/cmake/dfx-ref`。
+///
+/// 这是整条对拍链路的**唯一外部依赖**：cmake + g++ 缺一个就显式失败（ADR-0013），
+/// 而不是让 `stage-*` 变成静默跳过——「没跑」和「跑过且通过」绝不能在 CI 里长得一样。
+/// 构建产物落在 `reference/build/`（gitignore），因此第二次跑不再需要 cmake 配置。
 pub(crate) fn ensure_reference(root: &Path) -> anyhow::Result<PathBuf> {
     let reference_dir = root.join("reference");
     let build_dir = reference_dir.join("build/cmake");
@@ -241,6 +300,10 @@ pub(crate) fn ensure_reference(root: &Path) -> anyhow::Result<PathBuf> {
     Ok(binary)
 }
 
+/// 调一次 `dfx-ref`：`--in` / `--out` 必带，`--preset` 可选，其余参数原样透传。
+///
+/// 失败时把参考实现的 stderr 带进错误——参考侧是 vendored 的 C++，它报的
+/// 「参数不认识」「预设解析失败」只有原文最有信息量，转述只会丢线索。
 fn run_reference(
     reference: &Path,
     input: &Path,
@@ -348,6 +411,9 @@ fn make_preset(reference: &Path, dir: &Path, case: &Case) -> anyhow::Result<()> 
     Ok(())
 }
 
+/// 认出预设文本里的 `N: Integer[k]` 行并返回 k（0..7）。
+/// 只接受「值本身是数字」的行，返回 `None` 就原样保留，避免误改表头或注释。
+/// 上限 7 与 `Case::ints` 的长度对齐——两边常量各写一份，改一处必须改两处。
 fn parse_integer_index(line: &str) -> Option<usize> {
     let (value, field) = line.split_once(':')?;
     let field = field.trim();
@@ -379,6 +445,11 @@ fn parse_main_index(line: &str) -> Option<usize> {
     Some(index)
 }
 
+/// 生成 1 秒、48 kHz、立体声的交错 f32 素材。
+///
+/// 量化成 i16 再转回 f32 是刻意的：真实输入本来就是整数 PCM，夹具只有在**量化之后**
+/// 才代表「参考实现看到的东西」。右声道对正弦做 `×0.5`，故意让左右不同——输出一旦
+/// 左右颠倒，残差会立刻爆掉，而不是被对称性掩盖。
 pub(crate) fn render(kind: &InputKind) -> Vec<f32> {
     let frames = (f64::from(RATE) * SECONDS) as usize;
     let mut data = Vec::with_capacity(frames * usize::from(CHANNELS));
@@ -417,6 +488,11 @@ pub(crate) fn render(kind: &InputKind) -> Vec<f32> {
     data
 }
 
+/// 写 16 位 PCM 的 RIFF 头 + 小端样本。
+///
+/// 手写而不是引依赖：对拍夹具只有这一个格式需求，44 字节头足够简单，也避免为了
+/// 「能跑门禁」再往依赖图里塞一个 crate（许可证、离线构建都多一份负担）。
+/// 写盘时按 `×i16::MAX` 量化——这正是「两侧必须共用同一份量化输入」的由来。
 pub(crate) fn write_wav(
     path: &Path,
     samples: &[f32],
@@ -446,6 +522,12 @@ pub(crate) fn write_wav(
     Ok(())
 }
 
+/// 读 WAV，统一返回交错 f32（范围约 −1..1）。
+///
+/// 同时接受 16 位 PCM 与 `--float` 输出的 32 位浮点（format 3）：前者是我们自己写的
+/// 输入夹具，后者是 `dfx-ref` 的输出。注意读侧用 `÷32768`（WAV 的通行约定）而写侧用
+/// `×32767`，两者并不严格互逆，差约 0.003%——但只要参考与 Rust 读的是**同一个文件**，
+/// 这个不一致就是共同缩放，不会进入残差；反过来说，两侧各读各的副本就会出问题。
 pub(crate) fn read_wav(path: &Path) -> anyhow::Result<Vec<f32>> {
     let bytes = fs::read(path).with_context(|| format!("读取 {}", path.display()))?;
     ensure!(bytes.len() >= 44, "{} 不是合法 WAV", path.display());
@@ -510,6 +592,9 @@ fn fingerprint_case(case: &str, input: &str, samples: &[f32]) -> Value {
     })
 }
 
+/// 取出一个声道的样本（`channel` 0 = 左）。指纹只对左声道做频段分析：
+/// 素材的右声道要么是左声道的缩放、要么是独立信号，两个都算会把「左右互换」
+/// 这类错误平均掉——而左右互换恰恰是最常见、也最该被抓住的移植错误。
 fn deinterleave(samples: &[f32], channel: usize) -> Vec<f32> {
     samples
         .iter()
@@ -629,6 +714,9 @@ fn sha256_hex(samples: &[f32]) -> String {
     out
 }
 
+/// 返回 `(peak, rms)`，按交错样本全体统计（左右声道一起算）。
+/// 这两个数进指纹，是为了给「能量层面的大变化」一个比 SHA-256 更可读的信号：
+/// SHA 只会说「不一样」，peak/rms 能说「变响了多少」——PR 里看 diff 时差别很大。
 fn stats(samples: &[f32]) -> (f64, f64) {
     let mut peak = 0.0_f64;
     let mut sum = 0.0_f64;

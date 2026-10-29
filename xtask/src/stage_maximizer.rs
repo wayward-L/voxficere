@@ -1,7 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! 模块级对拍：Rust `Maximizer` 对 C++ 参考的 `dfx-ref --stage maximizer`。
 //!
+//! 模块级对拍：Rust `Maximizer` 对 C++ 参考的 `dfx-ref --stage maximizer`。
+//!
 //! 判据同 `docs/parity-plan.md`：浮点化模块残差 ≤ −120 dBFS。
+//!
+//! # Maximizer 是什么，为什么它是移植里最难的模块
+//!
+//! 上游 `Maxi32.c` 是**自适应限幅器**（不是压缩器）：用单极点低通估输入功率 `level`，
+//! 当 `sqrt(level)*gain_boost` 超过 `target_level` 就把 boost 收到 `target_level/sqrt_level`
+//! （下限 1.06），再乘 `gain_boost*max_output` 写进 33 样本环形延迟，送出的旧样本还要按
+//! 包络 `env` 归一化。它同时有「瞬时斜坡」和「稳态」两种分支，且 `level`/`a0`/`filt_gain`
+//! 在上游是 **double** 而其余状态是 float——按 float 写会在数万样本后整体漂移，
+//! 残差只到 −102 dBFS，正好被 −120 的门限拦住（这是门限不能放宽的最直接例子）。
+//!
+//! 另一个坑：系数要先落 float 再升回 double（上游 `s->a0 = (realtype)d_tmp`），
+//! 直接存 double 会差 1 ULP，累积 48000 样本后电平估计差 5e-4、残差反而掉到 −78 dBFS。
+//!
+//! # 用例矩阵（4 设置 × 6 输入 = 24 组）
+//!
+//! 设置：`default`（target 0.32）/ `target-05` / `target-02`（更激进的限幅）/
+//! `wet-dry`（0.5/0.5，覆盖混合路径）。
+//!
+//! 输入为什么是这六种：
+//! - `sine-440`：常态基线；
+//! - `sine-80`：低频大幅度（0.6），让 `level` 估计与峰值检测都动起来；
+//! - `loud-sine`（0.95、5 秒）：**唯一能稳定触发限幅的分支**——1 秒素材还没等到增益
+//!   收敛就结束了；
+//! - `quiet-sine`（0.05、5 秒）：boost 提升方向，覆盖 `gain_boost > 1` 的路径；
+//! - `multi` / `noise`：多音与噪声，覆盖包络起伏时的斜坡/稳态切换。
+//!
+//! `VOXFICERE_MAXI_TRACE=1` 会在失败时打印 Rust 侧的 `a0`/`filt`/`level`/`env` 等内部状态，
+//! 用来和参考侧同名的调试输出对齐——**只在排查时开**，正常门禁不开。
 
 use std::path::Path;
 use std::process::Command;
@@ -53,6 +83,8 @@ const CASES: &[MaxiCase] = &[
 
 struct InputCase {
     name: &'static str,
+    /// 素材时长：限幅器要「等增益收敛」才看得出分支差异，
+    /// 所以响亮/安静的两种正弦特意给 5 秒，其余给 1 秒省时间。
     seconds: usize,
     render: fn(usize) -> Vec<f32>,
 }
@@ -149,6 +181,11 @@ fn noise(seconds: usize) -> Vec<f32> {
     out
 }
 
+/// 让 `dfx-ref` 跑一组 Maximizer 参数。
+///
+/// 只下发 `--target-level` 与整链 wet/dry，其余状态全部走 init ——「默认值对不对」
+/// 正是本文件要守的东西。harness 必须带 `--float`：16 位输出会把残差压到 −96 dBFS，
+/// 那比门限还松，任何实现错误都「通过」。
 fn run_stage(reference: &Path, input: &Path, output: &Path, case: &MaxiCase) -> anyhow::Result<()> {
     let status = Command::new(reference)
         .arg("--stage")
@@ -170,6 +207,7 @@ fn run_stage(reference: &Path, input: &Path, output: &Path, case: &MaxiCase) -> 
     Ok(())
 }
 
+/// 在 Rust 侧重放同一组参数；参考只暴露了 target_level 与湿干比，其余状态全默认。
 fn run_rust(case: &MaxiCase, samples: &[f32], channels: usize) -> anyhow::Result<Vec<f32>> {
     let mut maximizer = Maximizer::new(RATE_F32);
     maximizer.set_target_level(case.target_level);
@@ -181,6 +219,9 @@ fn run_rust(case: &MaxiCase, samples: &[f32], channels: usize) -> anyhow::Result
         maximizer.process(&mut buffer, count, channels),
         "Maximizer::process 返回 false"
     );
+    // 只读调试钩子：残差过不去时打开 `VOXFICERE_MAXI_TRACE=1`，把 Rust 侧的内部
+    // 状态打出来，和参考侧同名输出逐字段对齐。`a0`/`filt` 打印 17 位小数是为了看
+    // float→double 那一步有没有丢精度（见模块文档）。正常门禁不开，避免刷屏。
     if std::env::var_os("VOXFICERE_MAXI_TRACE").is_some() {
         let (level, env, max_abs, delta, ramp, gain_boost) = maximizer.debug_state();
         let (a0, filt) = maximizer.debug_coefficients();
@@ -219,6 +260,11 @@ fn residual(rms_diff: f64, reference: &[f32]) -> f64 {
     20.0 * (rms_diff / rms).log10()
 }
 
+/// 跑 Maximizer 模块级对拍：4 组设置 × 6 种素材 = 24 组。
+///
+/// `loud-sine` / `quiet-sine` 特意给 5 秒：限幅器的增益要几百毫秒才收敛，1 秒素材
+/// 结束时状态还在斜坡中段，两种实现即使都对，也会因为「恰好在斜坡的不同位置」
+/// 而差出残差——那种失败是夹具问题，不是移植问题。
 pub fn run(root: &Path) -> anyhow::Result<()> {
     let reference = ensure_reference(root)?;
     let work = root.join("target/parity/stage-maximizer");

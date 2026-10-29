@@ -1,5 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! 模块级对拍：Rust `Lex` 对 C++ 参考的 `dfx-ref --stage lex`。
+//!
+//! 判据同 `docs/parity-plan.md`：浮点化模块残差 ≤ −120 dBFS。混响是最容易「听起来对但
+//! 逐样本全错」的一块：一条延迟线差 1 个样本（比如 roomsize 的 double 常量被提前截成
+//! float），整张晶格网络就错位，残差会从 −inf 掉到 −24 dBFS。
+//!
+//! # 为什么只对拍立体声
+//!
+//! 参考 harness 按立体声交错传缓冲，而非立体声分支会改变缓冲步进（`dutio.h` 里
+//! `in1 = in2 = 单声道样本`、只写回一个 float），这属于 harness 语义差异，
+//! 不是 Lex 本身的差异。单声道语义由 `crates/dsp/src/lex.rs` 的单元测试守住。
+//! 因此 `run_stage` 里才有那句 `debug_assert!(case.stereo)`：结构体留着 `stereo` 字段
+//! 是为了把「当前只支持立体声」写进类型而不是靠口头约定。
+//!
+//! # 用例矩阵（5 设置 × 4 输入 = 20 组）
+//!
+//! - `default`：上游默认值（全不 set）；
+//! - `dry-only`：wet=0、dry=1，混响网络仍在跑但输出应等于输入；
+//! - `small-room` / `big-room`：roomsize 会触发整块 layout 重建，是最危险的分支；
+//! - `bright`：前延迟 64 + 带宽/阻尼同时改，覆盖前延迟与阻尼路径。
+//!
+//! 输入里特意加了 `impulse`：单脉冲之后的混响尾巴每个样本都要对上，是发现
+//! 「延迟线错位 1 个样本」最灵敏的素材；其余三种（正弦/多音/噪声）负责稳态与宽带。
 
 use std::path::Path;
 use std::process::Command;
@@ -14,16 +36,27 @@ const CHANNELS_USIZE: usize = CHANNELS as usize;
 /// 允许的最大残差（dBFS，相对参考输出的 RMS）。
 const MAX_RESIDUAL_DB: f64 = -120.0;
 
+/// 一组 Lex 参数。负数 / `-1` 表示「不设置、保留上游默认值」——这是刻意的：
+/// 只有真正走默认值的用例才能守住 init/rebuild 里的默认值没被改错。
 struct LexCase {
     name: &'static str,
+    /// 房间大小（会触发整块环形内存 layout 重建，最危险的分支）。
     roomsize: f32,
+    /// 衰减。
     decay: f32,
+    /// 晶格 5（`lat5_coeff`）系数。
     lat5: f32,
+    /// 一阶带宽低通系数。
     bandwidth: f32,
+    /// 阻尼系数。
     damping: f32,
+    /// 前延迟（样本数）：> 0 才传给参考，`-1` = 不设。
     pre_delay: i32,
+    /// 湿声增益：和 Aural 不同，这里总是显式设置，因为 dry-only 用例要靠它归零。
     wet: f32,
+    /// 干声增益。
     dry: f32,
+    /// 当前只对拍立体声（见模块文档），字段留着是为了让「只支持立体声」写进类型。
     stereo: bool,
 }
 
@@ -175,6 +208,11 @@ fn noise(_seconds: usize) -> Vec<f32> {
     out
 }
 
+/// 让 `dfx-ref` 跑一组 Lex 参数。
+///
+/// 约定：五个连续参数（`roomsize`/`decay`/`lat5`/`bandwidth`/`damping`）为负表示
+/// 「不下发」，参考保留 init 默认值；`pre_delay` 用 `-1` 表示不设；wet/dry 总是下发，
+/// 因为 dry-only 用例要把湿声真的归零。立体声开关跟着 `case.stereo` 走。
 fn run_stage(reference: &Path, input: &Path, output: &Path, case: &LexCase) -> anyhow::Result<()> {
     let mut command = Command::new(reference);
     command
@@ -215,6 +253,8 @@ fn run_stage(reference: &Path, input: &Path, output: &Path, case: &LexCase) -> a
             .arg("--lex-pre-delay")
             .arg(format!("{}", case.pre_delay));
     }
+    // 立体声是当前唯一的对拍形态（见模块文档）：单声道会让参考侧改缓冲步进，
+    // 那属于 harness 语义差异而不是 Lex 的差异。真要加单声道用例，得先改参考侧。
     debug_assert!(case.stereo);
     let status = command
         .status()
@@ -223,6 +263,11 @@ fn run_stage(reference: &Path, input: &Path, output: &Path, case: &LexCase) -> a
     Ok(())
 }
 
+/// 在 Rust 侧重放同一组参数。
+///
+/// Lex 的 `set_roomsize` 会重建内部延迟线（重新分配 + 清零），必须全部设完再
+/// `process`；中途改 roomsize 在参考里同样是「重建」，但重建时机不同会让混响尾音
+/// 对不上——这也是 `roomsize` 用例最值得盯的原因。
 fn run_rust(case: &LexCase, samples: &[f32], channels: usize) -> anyhow::Result<Vec<f32>> {
     let mut lex = Lex::new(RATE as f32);
     if case.roomsize >= 0.0 {
@@ -280,6 +325,10 @@ fn residual(rms_diff: f64, reference: &[f32]) -> f64 {
     20.0 * (rms_diff / rms).log10()
 }
 
+/// 跑 Lex 模块级对拍：5 种设置 × 4 种素材 = 20 组（全部立体声）。
+///
+/// 每个用例都先写盘再回读：Lex 的混响尾音很长，输入量化误差会被反馈放大，
+/// 两侧各用自己那份「近似相同」的输入时残差会莫名其妙地波动，看起来像实现错了。
 pub fn run(root: &Path) -> anyhow::Result<()> {
     let reference = ensure_reference(root)?;
     let work = root.join("target/parity/stage-lex");

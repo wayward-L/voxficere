@@ -3,6 +3,27 @@
 //!
 //! 参考输出用 32 位浮点 WAV（`--float`），避免 16 位量化把可测残差压在 −96 dBFS。
 //! 判据见 `docs/parity-plan.md`：浮点化模块残差 ≤ −120 dBFS。
+//!
+//! # 为什么参考侧和 Rust 侧必须吃同一份「量化后」的 WAV
+//!
+//! 夹具是按 f32 直接算出来再写成 16 位 PCM 的（`write_wav`），写盘时每个样本都被量化成
+//! i16。如果 Rust 侧用内存里那份未量化的 f32，两边输入的差就已经是 −90 dBFS 量级，
+//! 残差门限再严也毫无意义（会被输入差异淹没）。所以两边都必须 `read_wav` 回读量化后的
+//! 样本——`run()` 里的 `let samples = read_wav(&input)?` 就是这条约束的落点。
+//!
+//! # `-120 dBFS` 的含义
+//!
+//! 残差 = `20*log10(rms(参考−Rust) / rms(参考))`，即「误差能量相对信号能量」。
+//! −120 dBFS ≈ 信号幅度的百万分之一，是 f32 在 48000 样本累积后仍能保持 bit-exact 时
+//! 的噪声地板；一旦哪个系数/运算顺序写错（比如 `tan` 走了 f64 又被提前截断），残差会
+//! 立刻掉到 −95…−115 dBFS 这一档——看得见但过不了门限，正好用来区分「实现错了」和
+//! 「浮点抖动」。**不能随手放宽**：−100 dBFS 会放过 1 ULP 级的系统性偏差，
+//! 而那类偏差在长信号里会累积成可听的失真（见 `docs/parity-plan.md` 里 Maximizer 的例子）。
+//!
+//! # 用例矩阵
+//!
+//! `EQ_CASES` 17 种设置 × `parity::INPUTS` 4 种输入 = 68 组；音量均衡还要额外跑 3 组
+//! 20 秒长用例（1 秒输入走不到 quiet boost 分支），合计 71 组。
 
 use std::path::Path;
 use std::process::Command;
@@ -31,6 +52,19 @@ struct EqCase {
     leveling: f32,
 }
 
+/// EQ 的 17 组设置，按「想覆盖哪条分支」分组（每组都要跑 4 种输入）：
+///
+/// - `flat`：全平的直通基线，任何偏差都会先在这里暴露；
+/// - `boost-1k` / `cut-60`：单段提升 / 单段衰减，最基础的双二阶段；
+/// - `multi`：低提 + 中衰 + 高提，覆盖段间串联后的累积误差；
+/// - `b0-60` / `b5-cut9` / `b9-12k`：首段 / 中段 / 末段，覆盖段号边界与固定频率表两端；
+/// - `q-mult`：Q 倍数 1.5，覆盖 `Q = sqrt(r)/(r-1) * multiplier`（下限 1.0）这条路径；
+/// - `gain-up6` / `gain-dn6`：主增益 ±6 dB，覆盖 `10^(dB/20)` 必须走 `f32::powf` 的精度点；
+/// - `bal-right` / `bal-left`：平衡 ±9 dB，覆盖「压另一侧」而不是「抬本侧」的语义；
+/// - `norm-dn6`：归一化 −6 dB，覆盖只衰减不提升 + alpha 钳 0.5 的平滑起步；
+/// - `bands31`：31 段走指数间距（不是 10 段的固定频率表），覆盖另一条建表分支；
+/// - `level2` / `level4` / `level4-boost`：音量均衡控制量 0–4；只有配合 20 秒弱信号
+///   长用例才会走到 quiet boost（见 `render_quiet_long`），1 秒输入只覆盖稳态。
 const EQ_CASES: &[EqCase] = &[
     EqCase {
         name: "flat",
@@ -213,6 +247,8 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
     let mut worst = f64::NEG_INFINITY;
     let mut failures = Vec::new();
 
+    // 素材先落盘再回读：参考与 Rust 两侧必须吃同一份量化后的样本（见模块文档）。
+    // 每个用例的顺序固定为「参考 → 读回 → Rust」，失败时可以先看 `ref-*.wav` 判断谁离谱。
     for (input_name, kind) in INPUTS {
         let input = work.join(format!("in-{input_name}.wav"));
         write_wav(&input, &render(kind), RATE, CHANNELS)?;
@@ -316,6 +352,12 @@ fn render_quiet_long() -> Vec<f32> {
     data
 }
 
+/// 让 `dfx-ref` 跑一组 EQ 参数。
+///
+/// `--eq-band` 的文本格式是 `段号=频率:增益`，段号 0 基；用例里没写的段不下发，
+/// 参考就保留该段的默认频率与 0 dB。`--bands` 必须先给：段参数作用于已存在的滤波器
+/// 数组（`bands31` 用例就是靠这个先扩到 31 段再设第 15 段）。
+/// 所有浮点参数都用 `to_string()` 下发，没有精度损失的顾虑，因为参考侧也解析成 f32。
 fn run_stage(reference: &Path, input: &Path, output: &Path, case: &EqCase) -> anyhow::Result<()> {
     let mut command = Command::new(reference);
     command
@@ -353,6 +395,10 @@ fn run_stage(reference: &Path, input: &Path, output: &Path, case: &EqCase) -> an
     Ok(())
 }
 
+/// 在 Rust 侧按同一组参数构造 EQ 并处理输入。
+///
+/// 段频率/增益用 `ensure!` 包住返回值：setter 返回 false 说明用例里的段号超出了
+/// `bands`，属于夹具错误，不能静默跳过（跳过会让该用例「少测一段」还显示通过）。
 fn run_rust(case: &EqCase, samples: &[f32]) -> anyhow::Result<Vec<f32>> {
     let mut eq = GraphicEq::new(case.bands, RATE as f32);
     eq.set_q_multiplier(case.q_multiplier);
@@ -394,6 +440,12 @@ fn difference(reference: &[f32], actual: &[f32]) -> (f64, f64) {
     (rms, max)
 }
 
+/// 残差（dBFS）= `20*log10(rms(参考−Rust) / rms(参考))`。
+///
+/// 用**参考输出**的 RMS 当分母而不是满刻度或 Rust 输出的 RMS：分母跟着素材走
+/// （脉冲 / 正弦 / 噪声），同一条门限才能适用于所有用例；用满刻度当分母会让安静的
+/// 素材看起来「很安全」，实际已经错得离谱。恰好逐位相同时返回 `NEG_INFINITY`，
+/// 打印成 `-inf dBFS`，一眼就能和「勉强过线」区分开。
 fn residual(rms_diff: f64, reference: &[f32]) -> f64 {
     let sum: f64 = reference
         .iter()

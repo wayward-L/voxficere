@@ -7,6 +7,38 @@
 //!
 //! 这样测的是「应用连到虚拟 sink → 环形缓冲 → 播放流 → 真实 sink」整条路，而不是
 //! 只测 DSP 单元。缺 `pipewire` / `wireplumber` / `pw-cat` 直接失败，不静默跳过。
+//!
+//! # 为什么必须是「私有实例」
+//!
+//! 用 `PIPEWIRE_RUNTIME_DIR` + `XDG_RUNTIME_DIR` 把 pipewire / wireplumber 指到
+//! `target/e2e/run`，再把 `XDG_{CONFIG,STATE,DATA}_HOME` 指到 `target/e2e/xdg`：
+//! ① 不碰开发机上真实的会话（`voxficere` 会接管默认输出、改写全局元数据，见 ADR-0018）；
+//! ② 每次都是干净状态，不受已有节点/预设/状态文件影响；
+//! ③ 可以随时 `rm -rf target/e2e` 重来。
+//!
+//! # 判据为什么是这四个
+//!
+//! 录音里既有静音也有信号，`analyse` 先 `trim_silence` 掐头尾，再算：
+//! - `frames > RATE`：至少 1 秒有效信号，否则说明链路根本没通（不是「电平小了」）；
+//! - `peak ∈ (0.15, 0.4)`：输入是 0.25 幅度，峰值应原样穿过整条链；超出上限说明某级
+//!   在偷偷放大或削波，低于下限说明被压掉/接到别处；
+//! - `rms > 0.12`：满幅正弦的 RMS 应为 `0.25/√2 ≈ 0.1768`；门槛比它低一档，
+//!   容忍少量淡入淡出与量化，但挡住「只漏出一点点」的半通状态；
+//! - `440 Hz` 能量 > `880 Hz` 能量的 5 倍：确认主频就是输入的正弦，而不是工频/啸叫/
+//!   别的流的串音（若 880 更强，通常是采样率被当成两倍、或重采样接错）。
+//!
+//! 这些都是**区间**而不是精确值：e2e 走的是真实调度与时钟，不能要求逐样本一致；
+//! 精确一致性交给 `stage-*` 的对拍。
+//!
+//! # 已知的失败模式（看到这些先怀疑环境，不是代码）
+//!
+//! - 机器上没装 `pipewire`/`wireplumber`/`pw-cat`/`pw-cli`/`pw-dump`（`spawn` 的报错会点名）；
+//! - 私有实例 10 秒内没起来：`wait_for_socket` 超时，看 `target/e2e/pipewire.log`；
+//! - `recorder` 被直接 SIGKILL：WAV 头没写完，`read_wav_mono` 会报「太小/不是 WAV」，
+//!   所以 `terminate` 必须发 SIGTERM 再兜底 kill；
+//! - 录音比播放先起后停，头尾各有几百毫秒静音，所以判据都建立在 `trim_silence` 之后；
+//! - 默认输出被接管后没还原：进程异常退出会留下状态，`voxficere --restore-default` 可救
+//!   （ADR-0020），e2e 里则靠独立的 `XDG_STATE_HOME` 隔离。
 
 use std::fs;
 use std::io::Write as _;
@@ -19,9 +51,14 @@ use anyhow::{Context, anyhow, bail, ensure};
 
 const RATE: u32 = 48_000;
 const CHANNELS: u32 = 2;
+/// 灌进去的正弦频率。选 440 Hz 是因为它远离 50/60 Hz 工频与常见开关电源啸叫，
+/// 且二次谐波（880 Hz）足够远，能干净地区分「主频对了」和「被当成两倍采样率重采样了」。
 const TONE_HZ: f64 = 440.0;
+/// 输入幅度 0.25：留 12 dB 余量，整条链不应放大它，也不该把它压小。
 const AMPLITUDE: f64 = 0.25;
+/// 被测进程活 8 秒：2 秒等流建好 + 3 秒正弦播完 + 3 秒余量给录音流收尾。
 const APP_SECONDS: u64 = 8;
+/// 灌入的正弦长度。
 const SINE_SECONDS: u32 = 3;
 
 /// 运行端到端测试。
@@ -39,6 +76,9 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
     write_sine_wav(&wav_in)?;
 
     let voice = Voice::start(root, &work)?;
+    // 子进程的 stderr 全部落到 `target/e2e/*.log`：CI 失败时唯一的现场就是这些日志，
+    // 不能丢到 /dev/null（stdout 可以丢——pipewire 的正常日志走 stderr）。
+    // `wait_for_socket` 只等 socket 文件出现，不用固定 sleep 赌启动时间。
     let mut pipewire = spawn(
         Command::new("pipewire")
             .env("PIPEWIRE_RUNTIME_DIR", &voice.run_dir)
@@ -185,6 +225,8 @@ fn terminate(child: &mut Child) {
     }
 }
 
+/// 统一启动子进程的入口：失败时把程序名带进错误信息，方便在 CI 日志里一眼分清
+/// 「工具没装」和「参数写错」——这两类失败的处理方式完全不同（前者是环境问题）。
 fn spawn(command: &mut Command) -> anyhow::Result<Child> {
     command.spawn().with_context(|| {
         format!(
@@ -260,6 +302,11 @@ fn null_sink_id(voice: &Voice) -> anyhow::Result<u32> {
     bail!("注册后没找到 null-sink 节点")
 }
 
+/// 构建被测二进制 `target/debug/voxficere`。
+///
+/// 用 `env!("CARGO")` 而不是写死 `cargo`：在 rustup / 自建工具链环境下，编译用的那个
+/// cargo 才是能复现同一份依赖图的那个。这里刻意用 debug 构建——e2e 验的是链路连通性
+/// 与幅度，不是性能，省掉 release 的编译时间。
 fn build_app(root: &Path) -> anyhow::Result<PathBuf> {
     let status = Command::new(env!("CARGO"))
         .current_dir(root)
@@ -276,6 +323,10 @@ fn build_app(root: &Path) -> anyhow::Result<PathBuf> {
     Ok(candidate)
 }
 
+/// 轮询等待 socket 文件出现（每 100 ms 一次，最多 `timeout`），不走固定 sleep。
+///
+/// 固定 sleep 在慢 CI 上会假失败、在快机器上白等；而这个文件出现的时刻正是
+/// «实例已经能接受连接» 的时刻，所以它才是唯一可靠的信号。
 fn wait_for_socket(path: &Path, timeout: Duration) -> anyhow::Result<()> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -330,6 +381,9 @@ struct Analysis {
 }
 
 /// 读 WAV（跳过头部，只取第一个声道的 s16 样本）。
+/// 读录音 WAV 并平均成单声道 f64，供 Goertzel 与峰值/RMS 统计。
+/// 录音是 `pw-cat --record --format s16` 写出的 16 位立体声，尺度按 `÷32768` 归一，
+/// 与 `AMPLITUDE = 0.25` 在同一标度上，判据里的 0.15/0.4 才有意义。
 fn read_wav_mono(path: &Path) -> anyhow::Result<Vec<f64>> {
     let bytes = fs::read(path).with_context(|| format!("读 {} 失败", path.display()))?;
     ensure!(bytes.len() > 44, "{} 太小，录音没写成功", path.display());
@@ -361,6 +415,10 @@ fn read_wav_mono(path: &Path) -> anyhow::Result<Vec<f64>> {
     bail!("{} 里没有 data chunk", path.display())
 }
 
+/// 从录音里算四项判据：有效帧数、峰值、RMS、440 Hz 与 880 Hz 的 Goertzel 能量。
+///
+/// 先 `trim_silence` 掐掉头尾静音再统计——起停顺序决定了录音两端一定有静音，
+/// 不掐的话 peak/RMS 会被拉低，判据就变成「看运气」。具体阈值见模块文档。
 fn analyse(samples: &[f64]) -> Analysis {
     // 录音里含大量静音（录音流比播放先起、后停），只统计有信号的那一段。
     let samples = trim_silence(samples);
@@ -385,6 +443,9 @@ fn analyse(samples: &[f64]) -> Analysis {
 }
 
 /// 掐掉首尾静音，保留中间连续有信号的部分。
+/// 去掉首尾的静音样本，返回切片而不是拷贝（后续 `goertzel` 只读，不必再分配）。
+/// 完全静音时返回空切片，`analyse` 因此得到 `frames = 0` 并让判据失败——
+/// 这正是想要的「链路没通」信号，而不是一个「RMS 为 0，看着挺安静」的假通过。
 fn trim_silence(samples: &[f64]) -> &[f64] {
     let threshold = 0.02;
     let start = samples.iter().position(|s| s.abs() > threshold);
@@ -396,6 +457,9 @@ fn trim_silence(samples: &[f64]) -> &[f64] {
 }
 
 /// 单频能量（Goertzel），足以判断「主频是不是 440 Hz」。
+/// 单个频点的 Goertzel 能量（未归一化，只用于比较两个频点的相对大小）。
+/// 用它而不是 FFT：只需要 440 Hz / 880 Hz 两个点，O(N) 一趟就够，
+/// 也不必为了「跑个门禁」再引一个 DSP 依赖进来。
 fn goertzel(samples: &[f64], frequency: f64) -> f64 {
     let omega = 2.0 * std::f64::consts::PI * frequency / f64::from(RATE);
     let coeff = 2.0 * omega.cos();

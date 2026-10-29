@@ -1,5 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! 模块级对拍：Rust `Dly8` 对 C++ 参考的 `dfx-ref --stage dly8`。
+//!
+//! Dly8 属于 `docs/parity-plan.md` 里的「定点 → 逐样本 bit-exact」一类（判据是 bit-exact
+//! 或 ≤ 1 LSB）。但参考 harness 已经用 `--float` 输出，所以这里仍按 −120 dBFS 收口：
+//! 只要有一条延迟线错位、或者先写后读的顺序被重排，残差立刻是正的几十 dBFS，远不会
+//! 落在阈值附近，因此不需要再单独写一套 bit-exact 断言。
+//!
+//! # 上游形状与三个坑
+//!
+//! 8 条延迟线各 32768 个样本、共用一块连续内存；每个抽头读自己那条线里 `delay[j]` 个
+//! 样本之前的值，把 `in + feedback[j] * 读到值` 写回当前槽位——**先读后写不能颠倒**；
+//! 偶数抽头取左声道、奇数取右声道，输出是 `Σ tap*gain[j] * pan_l/r[j]`。
+//!
+//! 1. 抽头延迟在参数区里是 **int32 字**而不是 float：参考侧用 float 指针写会把位模式
+//!    当成样本数，指针直接跑出映射区（段错误）。`run_stage` 里把 `(index, samples)`
+//!    先转成 `f32` 再拼成 `0=2400` 这种字符串，是 harness 自己的文本协议，不涉及这个坑。
+//! 2. 上游把指针大小比较写成 `(int32_t)` 强转，在 64 位 Linux 上截断后回绕判断失效；
+//!    `reference/compat` 里统一改成了 `(intptr_t)`——改的是参考侧，Rust 侧不受影响。
+//! 3. 延迟以**样本数**计，模块本身不随采样率重算；毫秒换算由调用方（`dfxpComm`）负责。
+//!    所以用例里的 2400 就是 50 ms @48 kHz，写死样本数反而能钉住这个约定。
+//!
+//! # 用例矩阵（6 设置 × 4 输入 = 24 组）
+//!
+//! `dry-only`（直通基线）→ `single-tap`（单个 50 ms 抽头）→ `feedback`（0.5 反馈，
+//! 覆盖多次回授的衰减）→ `ping-pong`（两个抽头分别只走左/右，验证声像与独立读指针）→
+//! `multi-tap`（三条线不同增益/声像，覆盖抽头下标跳号）→ `wet-dry-mix`（反馈 + 干湿混合）。
+//! 输入含 `impulse`：脉冲响应直接暴露每条延迟线的长度与读写顺序。
 
 use std::path::Path;
 use std::process::Command;
@@ -146,6 +172,11 @@ fn noise(_seconds: usize) -> Vec<f32> {
     out
 }
 
+/// 把 `(抽头, 值)` 列表拼成 harness 的文本协议 `0=2400,2=1800`。
+///
+/// 注意这只是**参考侧 harness 自己的**参数格式，不是上游参数区的内存布局：
+/// 上游 `delay[j]` 是 int32 字（写成 float 会让读指针跑出映射区，见模块文档），
+/// 这里的 `as f32` 只是为了拼字符串，harness 会再解析回整数。
 fn index_values(values: &[(usize, f32)]) -> String {
     let mut parts = Vec::with_capacity(values.len());
     for (index, value) in values {
@@ -154,6 +185,10 @@ fn index_values(values: &[(usize, f32)]) -> String {
     parts.join(",")
 }
 
+/// 让 `dfx-ref` 跑一组 Dly8 参数。
+///
+/// 三段参数分别是延迟样本数、反馈、增益/声像，用 `编号=值` 的文本协议下发；
+/// 延迟是**整数样本**，所以经 `index_values` 拼成 `0=2400` 这类形式（见其文档）。
 fn run_stage(reference: &Path, input: &Path, output: &Path, case: &DlyCase) -> anyhow::Result<()> {
     let mut command = Command::new(reference);
     command
@@ -169,6 +204,8 @@ fn run_stage(reference: &Path, input: &Path, output: &Path, case: &DlyCase) -> a
         .arg("--dly-dry")
         .arg(format!("{}", case.dry));
 
+    // 延迟以**样本数**计（2400 = 50 ms @48 kHz），模块本身不随采样率重算；
+    // 毫秒 → 样本的换算由调用方负责，用例里写死样本数正好钉住这个约定。
     if !case.delays.is_empty() {
         let values: Vec<(usize, f32)> = case
             .delays
@@ -202,6 +239,12 @@ fn run_stage(reference: &Path, input: &Path, output: &Path, case: &DlyCase) -> a
     Ok(())
 }
 
+/// 在 Rust 侧重放同一组参数。
+///
+/// `set_stereo(true)` 必须在设抽头之前：立体声布局决定偶数/奇数抽头取哪个声道，
+/// 顺序换了对拍会以「整段全错」而不是「差一点」的形式失败。
+/// 所有 setter 都用 `ensure!` 而不是忽略返回值：越界说明**用例写错了**，
+/// 不该被当成模块的运行时错误静默跳过。
 fn run_rust(case: &DlyCase, samples: &[f32], channels: usize) -> anyhow::Result<Vec<f32>> {
     let mut delay = Dly8::new(RATE as f32);
     delay.set_stereo(true);
@@ -250,6 +293,10 @@ fn residual(rms_diff: f64, reference: &[f32]) -> f64 {
     20.0 * (rms_diff / rms).log10()
 }
 
+/// 跑 Dly8 模块级对拍：6 种设置 × 4 种素材 = 24 组。
+///
+/// 失败时先看 `impulse` 那几组：脉冲响应等价于把每条延迟线的「抽头位置 + 增益 +
+/// 声像」直接印出来，哪条线错了，在首个差异的样本号上一眼可见。
 pub fn run(root: &Path) -> anyhow::Result<()> {
     let reference = ensure_reference(root)?;
     let work = root.join("target/parity/stage-dly8");
