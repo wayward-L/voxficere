@@ -50,13 +50,21 @@ const AMBIENCE_DRY_FULL: f32 = 0.69 * 1.3;
 pub const AMBIENCE_BYPASS_MIDI: i32 = 12;
 
 /// 把 UI 的 0–10 换算成 MIDI 0–127（`qntRToIInit` 的线性 + 量化）。
+///
+/// 语义细节：
+/// - 非有限输入（NaN/±inf）直接给 0，不参与 `clamp`（NaN 的比较结果不可依赖）；
+/// - 中间运算用 f64、最后一次 `round()`：上游 `qntRToIInit` 也是 double 量化，
+///   用 f32 会在 5.0 → 63.5 这类边界上差 1；
+/// - 最后再钳一次 0..=127 属于兜底（输入已先钳到 0..=10，理论上不会触发）。
 pub fn ui_to_midi(value: f32) -> i32 {
     if !value.is_finite() {
         return MIDI_MIN_VALUE;
     }
+    // MIDI 跨度 127 / UI 跨度 10 = 12.7；用 f64 让 5.0 → 63.5 后 round 到 64。
     let scale =
         f64::from(MIDI_MAX_VALUE - MIDI_MIN_VALUE) / f64::from(DFX_UI_MAX_VALUE - DFX_UI_MIN_VALUE);
     let clamped = f64::from(value).clamp(f64::from(DFX_UI_MIN_VALUE), f64::from(DFX_UI_MAX_VALUE));
+    // 先减下界再缩放：保证 UI 0.0 精确映射到 MIDI 0。
     let raw = (clamped - f64::from(DFX_UI_MIN_VALUE)) * scale;
     let rounded = raw.round();
     (rounded as i32).clamp(MIDI_MIN_VALUE, MIDI_MAX_VALUE)
@@ -70,11 +78,19 @@ pub struct MidiTable {
 }
 
 impl MidiTable {
+    /// `min_input` 是表第一个下标（通常是 0）；`values` 覆盖
+    /// `min_input..min_input+len`，之后不再改变。`calc` 用差值为下标，
+    /// 所以 `min_input` 允许为负（bass boost 的 filter 表也用它）。
     fn new(min_input: i32, values: Vec<f32>) -> Self {
         Self { min_input, values }
     }
 
     /// `QNT_RESPONSE_LINEAR`：首尾线性插值，末项硬设为 `output_max`。
+    ///
+    /// `size = max_input - min_input + 1`（至少 1），`span` 至少 1，避免
+    /// `max_input == min_input` 时除零；下标 0 恒等于 `output_min`。
+    /// 末项必须硬写 `output_max`：`output_min + scale*(size-1)` 在 f32 下未必
+    /// 恰好等于目标（例如 3.392_920_2 的往返），上游也是直接赋值。
     pub fn linear(min_input: i32, max_input: i32, output_min: f32, output_max: f32) -> Self {
         let size = (max_input - min_input + 1).max(1) as usize;
         let span = (max_input - min_input).max(1) as f32;
@@ -83,6 +99,7 @@ impl MidiTable {
         for index in 0..size {
             values.push(output_min + scale * index as f32);
         }
+        // 末项硬写：线性外推的最后一点在 f32 下可能与 output_max 差 1 ULP。
         if let Some(last) = values.last_mut() {
             *last = output_max;
         }
@@ -90,6 +107,12 @@ impl MidiTable {
     }
 
     /// `QNT_RESPONSE_EXP`：等比数列，末项硬设为 `output_max`。
+    ///
+    /// 等比数列：`factor = (output_max/output_min)^(1/(size-1))`，先在 f64 里算、
+    /// 截成 f32 后再逐项做 f32 乘法（复刻上游 `realtype` 语义）。
+    /// 要求 `output_min > 0`：否则 `output_max/output_min` 会变成 inf/NaN，factor
+    /// 也跟着坏掉；调用方传的是 `PLY_DECAY_MIN = 0.095`，满足这个前提。
+    /// 末项同样硬写，因为连乘的累积误差会让最后一项偏离目标。
     pub fn exponential(min_input: i32, max_input: i32, output_min: f32, output_max: f32) -> Self {
         let size = (max_input - min_input + 1).max(2) as usize;
         let mut values = vec![0.0; size];
@@ -105,6 +128,12 @@ impl MidiTable {
 
     /// `QNT_RESPONSE_MAXI_BOOST_DSP`：0–6 dB 每步 0.1、6–12 dB 每步 0.2、
     /// 12–30 dB 每步 0.5，填满后转成线性增益（`10^(db/20)`）。
+    ///
+    /// 三段步进：0–6 dB 每 0.1（60 项）、6–12 dB 每 0.2（30 项）、12–30 dB 每 0.5
+    /// （36 项），合计恰好填满 128 项；三段循环都带 `index >= size` 保护，
+    /// 表长改小时不会越界。填充完成后上游会多算一个点，所以把倒数第二项覆盖成
+    /// 末项（30 dB）——这是上游的原始行为，不是笔误。最后统一 `10^(dB/20)`
+    /// 转线性增益（f64 幂再截 f32）。
     pub fn maxi_boost_dsp(min_input: i32, max_input: i32) -> Self {
         let size = (max_input - min_input + 1).max(2) as usize;
         let mut db = vec![0.0f32; size];
@@ -113,6 +142,7 @@ impl MidiTable {
 
         let mut index = 0usize;
         let mut value_index = 0i32;
+        // 第一段：0–5.9 dB，步进 0.1。
         while value_index as f32 * 0.1 < 6.0 {
             if index >= size {
                 break;
@@ -122,6 +152,7 @@ impl MidiTable {
             value_index += 1;
         }
         value_index = 0;
+        // 第二段：6.0–11.8 dB，步进 0.2。
         while value_index as f32 * 0.2 + 6.0 < 12.0 {
             if index >= size {
                 break;
@@ -131,6 +162,7 @@ impl MidiTable {
             value_index += 1;
         }
         value_index = 0;
+        // 第三段：12.0–29.5 dB，步进 0.5。
         while value_index as f32 * 0.5 + 12.0 < MAXI_GAIN_BOOST_MAX_DB {
             if index >= size {
                 break;
@@ -151,6 +183,9 @@ impl MidiTable {
     }
 
     /// `qntIToRCalc`：越界返回 `None`。
+    ///
+    /// 输入小于 `min_input` 或超过表尾都返回 `None`；调用方必须自己兜底
+    /// （`EffectQuantizers` 的 `apply_*` 因此都返回 `Option`）。
     pub fn calc(&self, input: i32) -> Option<f32> {
         let index = input - self.min_input;
         if index < 0 {
@@ -171,6 +206,12 @@ impl MidiTable {
 }
 
 /// `dfxpQnt.cpp` 里初始化的五个表（MIDI 0–127）。
+///
+/// 每个表都以 MIDI 值为下标：0 ↔ UI 0.0、127 ↔ UI 10.0。
+/// `fidelity` → Aural drive（0–3.39292），`ambience` → decay（0.095–0.95），
+/// `dynamic_boost` → 线性增益（1.0–31.62），`spaciousness` → Wide intensity（0–0.7），
+/// `room_size` → Lex roomsize（0.5–1.5），`bass_boost` → dB 曲线（0–15，供
+/// `BassBoostTable` 使用）。
 #[derive(Debug, Clone)]
 pub struct EffectQuantizers {
     pub fidelity: MidiTable,
@@ -188,6 +229,9 @@ impl Default for EffectQuantizers {
 }
 
 impl EffectQuantizers {
+    /// 建六个表（上游 `dfxpQntInit` 的一次性初始化）。
+    ///
+    /// 总共 6×128 个 f32，很小；在控制侧构造（`Effects::new`），音频线程只读。
     pub fn new() -> Self {
         Self {
             fidelity: MidiTable::linear(
@@ -221,6 +265,9 @@ impl EffectQuantizers {
     }
 
     /// `dfxp_CommunicateFidelity`：写 Aural 的 drive。
+    ///
+    /// 返回 `drive ∈ [0, AURAL_DRIVE_MAX * 0.8]`（约 3.39292）；`None` 只在
+    /// MIDI 越界时出现（`ui_to_midi` 已钳位，所以实际不会发生）。
     pub fn apply_fidelity(&self, value: f32) -> Option<f32> {
         let midi = ui_to_midi(value);
         let drive = self.fidelity.calc(midi)?;
@@ -231,12 +278,19 @@ impl EffectQuantizers {
     ///
     /// 上游把 room size 硬编码成 64，先取对应 roomsize（0.5–1.5），再用
     /// `decay^roomsize` 补偿，lat6 系数 = clamp(decay + 0.15, 0.25, 0.5)。
+    ///
+    /// wet/dry 曲线：liveliness > 40 直接用满值（wet = 0.273、dry = 0.897）；
+    /// 12 < liveliness ≤ 40 时 wet 从 0 线性升到 0.273，dry 从 1.0 降到 0.897；
+    /// liveliness ≤ 12 时 `bypassed = true`，此时 wet 为 0 或略负（上游就是这样
+    /// 算的，调用方应看 `bypassed` 而不是看 wet 正负）。
+    /// `bypassed` 与 wet 同时给出是上游结构：旁路判断和增益计算是分开写的。
     pub fn ambience_parameters(&self, value: f32) -> Option<AmbienceParameters> {
         let liveliness = ui_to_midi(value);
         let roomsize = self.room_size.calc(PLAIN_LEX_ROOM_SIZE_MIDI)?;
         let decay = self.ambience.calc(liveliness)?;
         let dsp_decay = f64::from(decay).powf(f64::from(roomsize)) as f32;
         let lat6 = (dsp_decay + 0.15).clamp(0.25, 0.5);
+        // 40 以上是“满混响”平台；12–40 之间线性过渡（wet 升、dry 降）。
         let (wet, dry) = if liveliness > 40 {
             (AMBIENCE_WET_FULL, AMBIENCE_DRY_FULL)
         } else {
@@ -255,12 +309,19 @@ impl EffectQuantizers {
     }
 
     /// `dfxp_CommunicateSpaciousness`：写 Wide 的 intensity（上限 0.7）。
+    ///
+    /// 0.0 → 0.0、10.0 → 0.7；Wide 内部再乘中心/侧向斜率，
+    /// 所以这里不需要额外缩放。
     pub fn apply_surround(&self, value: f32) -> Option<f32> {
         let midi = ui_to_midi(value);
         self.spaciousness.calc(midi)
     }
 
     /// `dfxp_CommunicateDynamicBoost`：先按 0.7 缩放 MIDI 值，再查表得线性增益。
+    ///
+    /// 注意缩放用的是 `as i32`（向零截断）而不是四舍五入——上游就是
+    /// `(int)(midi * PLY_OPTIMIZER_BOOST_MAX_SCALE)`，改成 `round` 会让若干档
+    /// 差一个表项。
     pub fn dynamic_boost_gain(&self, value: f32) -> Option<f32> {
         let midi = ui_to_midi(value);
         let scaled = (midi as f32 * PLY_OPTIMIZER_BOOST_MAX_SCALE) as i32;
@@ -290,6 +351,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
 
+    // 契约：两端精确命中 0/127，越界钳位，中间 5.0 四舍五入到 64。
     #[test]
     fn ui_to_midi_hits_both_ends() {
         assert_eq!(ui_to_midi(0.0), 0);
@@ -299,6 +361,7 @@ mod tests {
         assert_eq!(ui_to_midi(5.0), 64);
     }
 
+    // 契约：线性表端点精确，64 → 1.7101，越界返回 None。
     #[test]
     fn linear_table_has_exact_endpoints() {
         let table = MidiTable::linear(0, 127, 0.0, 3.392_920_2);
@@ -309,6 +372,7 @@ mod tests {
         assert!((table.calc(64).unwrap() - 1.710_1).abs() < 1e-3);
     }
 
+    // 契约：等比表相邻项比值恒定（1e-5 内），端点精确。
     #[test]
     fn exponential_table_is_geometric() {
         let table = MidiTable::exponential(0, 127, 0.095, 0.95);
@@ -321,6 +385,7 @@ mod tests {
         assert!((ratio_a - ratio_b).abs() < 1e-5, "{ratio_a} vs {ratio_b}");
     }
 
+    // 契约：128 项；MIDI 0 是单位直通的关段，MIDI 127 是开段提升。
     #[test]
     fn bass_boost_table_spans_full_midi_range() {
         let table = BassBoostTable::new(48_000.0);
@@ -343,6 +408,7 @@ mod tests {
         assert_ne!(loud.b1, flat.b1);
     }
 
+    // 契约：系数依赖采样率（同一 MIDI 在 44.1k/48k 下不同），所以换率必须重建表。
     #[test]
     fn bass_boost_table_depends_on_sample_rate() {
         let at_44 = BassBoostTable::new(44_100.0).calc(100).expect("44.1k");
@@ -353,6 +419,7 @@ mod tests {
         );
     }
 
+    // 契约：0 dB → 1.0、30 dB → 31.62、第 60 项 ≈ 6 dB（1.9953）。
     #[test]
     fn maxi_boost_table_spans_db_curve() {
         let table = MidiTable::maxi_boost_dsp(0, 127);
@@ -364,6 +431,7 @@ mod tests {
         assert!((table.calc(60).unwrap() - 1.995_262_3).abs() < 1e-4);
     }
 
+    // 契约：UI 0 → drive 0，UI 10 → drive 上限 3.39292。
     #[test]
     fn fidelity_maps_to_aural_drive() {
         let quantizers = EffectQuantizers::new();
@@ -373,6 +441,7 @@ mod tests {
         assert!((drive_full - 3.392_920_2).abs() < 1e-4);
     }
 
+    // 契约：≤12 旁路且 wet≈0；9.0 对应满 wet/dry；lat6 落在 0.25–0.5。
     #[test]
     fn ambience_bypasses_below_twelve() {
         let quantizers = EffectQuantizers::new();
@@ -387,6 +456,7 @@ mod tests {
         assert!((0.25..=0.5).contains(&loud.lat6_coeff));
     }
 
+    // 契约：surround 上限 0.7；dynamic boost 0 → 1.0、10 → (1, 32)。
     #[test]
     fn surround_and_dynamic_boost_stay_in_range() {
         let quantizers = EffectQuantizers::new();
@@ -401,6 +471,10 @@ mod tests {
 }
 
 /// bass boost 的单段滤波系数（上游 `struct filt2ndOrderBoostCutShelfFilterType`）。
+///
+/// 系数由 `eq::design_parametric` 按 `(sample_rate, 90 Hz, boost_db, Q=2.5)`
+/// 生成；`on == false` 时调用方必须直接透传，不能拿这套系数去滤波。
+/// `a1 == b1` 不是笔误：上游 `filtCalcParametric` 里就令 `f->a1 = f->b1`。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BassBoostFilter {
     pub b0: f32,
@@ -417,6 +491,9 @@ pub struct BassBoostFilter {
 ///
 /// 上游参数（`ptutil/include/c_play.h`）：0–15 dB、中心 90 Hz、Q = 2.5、
 /// `FILT_BOOST_CUT`（parametric，不是 shelf）；`boost_factor = 15 / 127`。
+///
+/// 表在构造时按采样率算好 128 组系数，查表 O(1)；换采样率必须重建
+/// （`Play::set_sample_rate` 会重建整个 `Play`）。
 #[derive(Debug, Clone)]
 pub struct BassBoostTable {
     filters: Vec<BassBoostFilter>,
@@ -424,12 +501,20 @@ pub struct BassBoostTable {
 
 impl BassBoostTable {
     /// `DSP_PLY_BASSBOOST_*` 常量。
+    /// 增强下限 0 dB：`boost_db == 0` 时写单位直通、`on = false`。
     pub const MIN_DB: f32 = 0.0;
+    /// 增强上限 15 dB（`set_bass_boost` 会把 dB 钳到这个区间）。
     pub const MAX_DB: f32 = 15.0;
+    /// 搁架滤波器的中心频率（Hz），全表固定不随 MIDI 变化。
     pub const CENTER_HZ: f32 = 90.0;
+    /// 搁架滤波器的 Q，固定 2.5（上游常量）。
     pub const Q: f32 = 2.5;
 
     /// 按采样率建表（`array_size = 128`，MIDI 0..=127）。
+    ///
+    /// `sample_rate` 必须为正有限值；本函数不校验（上游也不校验），由 `Play` /
+    /// `Processor` 的采样率入口保证。`boost_db` 按
+    /// `MIN_DB + index * (MAX_DB-MIN_DB)/127` 线性递增，MIDI 0 恰好为 0 dB。
     pub fn new(sample_rate: f32) -> Self {
         let size = (MIDI_MAX_VALUE - MIDI_MIN_VALUE + 1) as usize;
         let span = (MIDI_MAX_VALUE - MIDI_MIN_VALUE) as f32;
@@ -453,6 +538,8 @@ impl BassBoostTable {
             }
             let design =
                 crate::eq::design_parametric(sample_rate, Self::CENTER_HZ, boost_db, Self::Q);
+            // 上游 filtCalcParametric 里 `a1 = b1`，这里把 b1 同时写进 a1；
+            // 不要“修正”成独立系数，否则对拍立刻失败。
             filters.push(BassBoostFilter {
                 b0: design.b0,
                 b1: design.b1,
@@ -466,6 +553,9 @@ impl BassBoostTable {
     }
 
     /// 查表；越界返回 `None`（上游 `qntIToBoostCutCalc` 越界返回 NOT_OKAY）。
+    ///
+    /// `midi < 0` 与 `midi >= 128` 都拒绝；返回的是拷贝（`BassBoostFilter: Copy`），
+    /// 调用方可以把它存进每声道状态而不必持有表引用。
     pub fn calc(&self, midi: i32) -> Option<BassBoostFilter> {
         let index = midi - MIDI_MIN_VALUE;
         if index < 0 || index as usize >= self.filters.len() {

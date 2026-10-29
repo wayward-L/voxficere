@@ -10,6 +10,10 @@
 //!
 //! 三个必须逐位复刻的地方：
 //!
+//! 信号流（每样本）：双声道相加（单声道直取）→ 减去两样本前的输入 → 10 个并联
+//! 二阶带通（直接 I 型）→ 平方 → 功率域一阶平滑 → 位技巧开方；每 40 ms 把 10 段
+//! 写进延迟环，再读出 `delay_secs` 之前的那一帧给 UI。
+//!
 //! 1. 滤波器输入是 `in - in_2`（两样本前），不是 `in` 本身；
 //! 2. 内部累加带 `+1e-5` 偏置（防 Intel 反下溢）；
 //! 3. 开方用位技巧近似（误差 ≤ 6%），换 `sqrt` 就不再 bit-exact。
@@ -22,40 +26,57 @@
 pub const NUM_BANDS: usize = 10;
 
 /// 上游的最大延迟秒数（`SPECTRUM_MAX_DELAY_SECS`）。
+/// UI 延迟对齐的上限：显示最多延后 5 s，用来抵消主机缓冲/链路延迟。
 pub const MAX_DELAY_SECS: f32 = 5.0;
 
 /// 上游的最小缓冲区长度（`SPECTRUM_MIN_BUFFER_SIZE`）。
+/// 延迟环的最小缓冲粒度；`MAX_BAND_BUFFER_LEN` 用它把秒换算成刷新槽数。
 pub const MIN_BUFFER_SIZE: usize = 128;
 
 /// 上游归一化设计采样率（`SPECTRUM_NORMALIZED_SAMP_FREQ`）。
+/// 滤波器系数的设计采样率；`new` 用它初始化内部采样率与采样周期。
 pub const NORMALIZED_SAMP_FREQ: f32 = 44_100.0;
 
 /// 内部处理用到的最高采样率（`SPECTRUM_MAXIMUM_INTERNAL_SAMP_FREQ`）。
+/// 内部处理采样率上限：外部采样率更高时按 2×/4× 抽取（见 `reset`）。
 pub const MAXIMUM_INTERNAL_SAMP_FREQ: f32 = 48_000.0;
 
 /// 支持的最高采样率（`SPECTRUM_MAXIMUM_SAMP_FREQ`）。
+/// 可接受的最高外部采样率；`set_sample_rate`/`process` 超过即拒绝。
 pub const MAXIMUM_SAMP_FREQ: f32 = 192_000.0;
 
 /// 灵敏度内部放大倍数（`SPECTRUM_SENSITIVITY_FACTOR`）。
+/// UI 灵敏度 0..10 与内部增益之间的固定放大倍数（`sensitivity` 字段存乘过之后的值）。
 pub const SENSITIVITY_FACTOR: f32 = 4.5;
 
 /// 默认时间常数（`SPECTRUM_DEFAULT_TIME_CONSTANT`，秒）。
+/// 功率平滑默认时间常数（秒）：决定显示回落快慢；`set_time_constant` 允许 1..200。
 pub const DEFAULT_TIME_CONSTANT: f32 = 10.0;
 
 /// 默认灵敏度（`SPECTRUM_DEFAULT_SENSITIVITY`）。
+/// 默认灵敏度（UI 域），构造时乘 [`SENSITIVITY_FACTOR`] 存进字段。
 pub const DEFAULT_SENSITIVITY: f32 = 1.0;
 
 /// 刷新周期（DFX 用 40 ms，对应 `DFXP_SPECTRUM_REFRESH_RATE_MSECS`）。
+/// 默认刷新周期（40 ms → 25 Hz）；`delay_count = delay_secs / refresh`。
 pub const DEFAULT_REFRESH_SECS: f32 = 0.040;
 
 /// 每段在延迟缓冲里占的空位上限（`SPECTRUM_MAX_BAND_BUFFER_LEN`）。
+/// 单段在延迟环里占的槽位上限：192k*5/128+1 = 7501。
+///
+/// `band_buf` 一共 `10 * 7501 = 75010` 个 f32（约 293 KB），只在构造时分配一次。
 pub const MAX_BAND_BUFFER_LEN: usize =
     ((MAXIMUM_SAMP_FREQ as usize * MAX_DELAY_SECS as usize) / MIN_BUFFER_SIZE) + 1;
 
 /// 各段带宽加权（`SPECTRUM_BAND_1..10_WARP`）。
+/// 带宽/等响加权：低频段带宽窄、高频段带宽宽，用不同系数把各段归一到相近的
+/// 视觉动态范围（不是严格的等响曲线，上游凭听感调的）。
 const BAND_WARP: [f32; NUM_BANDS] = [0.6, 0.6, 1.0, 1.0, 1.3, 1.3, 1.3, 1.3, 1.5, 1.5];
 
 /// 各段滤波器的 `a1`（44.1 kHz 设计值）。
+/// 注意这些系数只在 44.1 kHz 下成立：`a1` 都接近 2、`a2` 都小于 0，二阶极点
+/// 贴着单位圆，所以每段都是很窄的带通；`a1` 逐段递减对应中心频率升高。
+/// 采样率变了只做抽取对齐，不重算滤波器（上游同样）。
 const FILTER_A1: [f32; NUM_BANDS] = [
     1.995_270_797_8,
     1.991_517_337_7,
@@ -70,6 +91,7 @@ const FILTER_A1: [f32; NUM_BANDS] = [
 ];
 
 /// 各段滤波器的 `a2`（44.1 kHz 设计值）。
+/// 与 `FILTER_A1` 成对的另一组反馈系数（`mkfilter -Bu -Bp` 的输出）。
 const FILTER_A2: [f32; NUM_BANDS] = [
     -0.995_334_841_1,
     -0.991_719_487_0,
@@ -84,6 +106,8 @@ const FILTER_A2: [f32; NUM_BANDS] = [
 ];
 
 /// 各段增益的归一化分母（设计结果的带内增益）。
+/// 每个滤波器的带内峰值增益（设计结果）；`gain = sensitivity*warp/(channels*denom)`
+/// 用它把各段归一化到 0 dB，否则低频段增益大会直接顶到 1.0。
 const FILTER_DENOM: [f32; NUM_BANDS] = [
     424.565_759_5,
     239.196_539_7,
@@ -99,6 +123,10 @@ const FILTER_DENOM: [f32; NUM_BANDS] = [
 
 /// 单段滤波器状态（`struct spectrumFiltType`）。
 #[derive(Debug, Clone, Copy, Default)]
+///
+/// 字段：`a1`/`a2` 二阶带通反馈系数；`gain` 带内归一化增益；`y1`/`y2` 输出历史
+/// （直接 I 型）；`out` 本样本滤波输出；`level` 0..1 显示电平；`squared_filtered`
+/// 是功率域的一阶平滑状态（先平滑平方再开方，与直接平滑幅度不同）。
 struct BandFilter {
     a1: f32,
     a2: f32,
@@ -112,6 +140,9 @@ struct BandFilter {
 
 impl BandFilter {
     /// `spectrum_UpdateFilter()`：二阶带通 + 平方平滑 + 位移近似开方。
+    ///
+    /// 差分方程 `y[n] = x[n] + a1*y[n-1] + a2*y[n-2]`（直接 I 型，两个状态）；
+    /// 功率平滑 `sq = (1-alpha)*y² + alpha*sq`，`alpha = exp(-TC/fs)` 越接近 1 越慢。
     fn update(&mut self, input_sum: f32, alpha: f32, one_minus_alpha: f32) {
         // 上游这里的 1e-5 是给 Intel 反下溢的偏置。
         self.out = input_sum + self.a1 * self.y1 + self.a2 * self.y2 + 1.0e-5;
@@ -142,6 +173,10 @@ impl BandFilter {
 /// 上游的位技巧开方（`union { int32_t tmp; realtype x; }`）。
 ///
 /// 误差约 6%，但比硬件 sqrt 快；换成精确开方就不再与参考逐位一致。
+///
+/// 原理：把 f32 位模式当整数，`((bits - 2^23) >> 1) + 2^29` 近似“指数减半”，
+/// 即平方根；对 0 与次正规数没有定义（会得到极小或错误值），调用方只传
+/// `squared_filtered ∈ (0,1]`，且 >1 的情况在 `update` 里已钳成 1.0。
 fn approx_sqrt(value: f32) -> f32 {
     let bits = value.to_bits();
     let adjusted = bits - (1_u32 << 23);
@@ -154,6 +189,17 @@ fn approx_sqrt(value: f32) -> f32 {
 /// 输入是处理后的音频（`Play::process` 的输出），输出是 10 个 0..1 的电平值，
 /// 与上游 `DfxDsp::getSpectrumBandValues()` 等价。
 #[derive(Debug, Clone)]
+///
+/// 字段分四组：
+/// - 采样率/抽取：`sample_rate` 是外部采样率；`internal_sample_rate` 是滤波器实际
+///   跑的内部采样率（>48 kHz 时 /2 或 /4）；`internal_rate_ratio` 是抽取比
+///   （每处理 1 个内部样本跳过几帧）；`internal_sample_period` 是它对应的秒数。
+/// - 延迟/刷新：`refresh_rate_secs`（默认 40 ms）决定多久出一帧；`delay_count` 是
+///   延迟几个刷新帧（由 `delay_secs` 换算）；`band_buf` 是延迟环，`buffer_index`
+///   是写指针（每次前进 10 个槽）。
+/// - 平滑：`time_constant`、`alpha`、`one_minus_alpha`，`alpha` 只作用在功率域。
+/// - 状态：`in_1`/`in_2` 是差分输入历史，`filters` 是 10 个并联带通，
+///   `band_values` 是最近一次刷新的输出。
 pub struct Spectrum {
     num_bands: usize,
     num_channels: usize,
@@ -179,12 +225,16 @@ pub struct Spectrum {
 
 impl Default for Spectrum {
     fn default() -> Self {
+        // 默认 40 ms 刷新、无额外延迟；宿主缓冲延迟由调用方另传。
         Self::new(DEFAULT_REFRESH_SECS, 0.0)
     }
 }
 
 impl Spectrum {
     /// 创建频谱表。`delay_secs` 是主机缓冲延迟（上游用 `l_host_buffer_delay_msecs`）。
+    ///
+    /// `refresh_rate_secs <= 0`（含 NaN/负）回落到 40 ms；`delay_secs` 钳到 0..=5 s。
+    /// 构造会分配 `10 * MAX_BAND_BUFFER_LEN` 个 f32 并复位滤波器，不要放到音频线程里。
     pub fn new(refresh_rate_secs: f32, delay_secs: f32) -> Self {
         let refresh = if refresh_rate_secs > 0.0 {
             refresh_rate_secs
@@ -224,6 +274,7 @@ impl Spectrum {
     }
 
     /// 当前采样率。
+    /// 外部采样率（最近一次 `set_sample_rate`/`process` 生效的值）。
     pub fn sample_rate(&self) -> f32 {
         self.sample_rate
     }
@@ -239,6 +290,9 @@ impl Spectrum {
     }
 
     /// 设置采样率；内部会按上游规则降到 ≤48 kHz 处理。
+    ///
+    /// 拒绝 NaN、≤0、>192 kHz（返回 `false` 且不改状态）；有效值会 `reset()`，
+    /// 清掉滤波器历史与显示（切采样率后电平会先归零再爬升）。
     pub fn set_sample_rate(&mut self, sample_rate: f32) -> bool {
         if sample_rate.is_nan() || sample_rate <= 0.0 || sample_rate > MAXIMUM_SAMP_FREQ {
             return false;
@@ -249,6 +303,8 @@ impl Spectrum {
     }
 
     /// 设置灵敏度（0..10）。超出范围时返回 `false` 且不改状态。
+    ///
+    /// 内部存的是 UI 值 × [`SENSITIVITY_FACTOR`]；会 `reset()` 清显示，需要重新累积。
     pub fn set_sensitivity(&mut self, sensitivity: f32) -> bool {
         if !(0.0..=10.0).contains(&sensitivity) || sensitivity.is_nan() {
             return false;
@@ -259,6 +315,8 @@ impl Spectrum {
     }
 
     /// 设置响应时间常数（1..200 秒）。
+    ///
+    /// 只重算 `alpha` 与各段增益，不清滤波器状态（与 `reset` 的区别）。
     pub fn set_time_constant(&mut self, time_constant: f32) -> bool {
         if !(1.0..=200.0).contains(&time_constant) || time_constant.is_nan() {
             return false;
@@ -269,6 +327,9 @@ impl Spectrum {
     }
 
     /// 设置延迟秒数（0..5），会换算成刷新周期数。
+    ///
+    /// `delay_count = round(delay_secs / refresh_rate_secs)`，最多 5 s / 40 ms = 125 帧；
+    /// 只改读指针偏移，不动 `band_buf` 里已写入的历史。
     pub fn set_delay(&mut self, delay_secs: f32) -> bool {
         if !(0.0..=MAX_DELAY_SECS).contains(&delay_secs) || delay_secs.is_nan() {
             return false;
@@ -279,11 +340,16 @@ impl Spectrum {
     }
 
     /// 读取当前 10 段电平（上游 `spectrumGetBandValues`）。
+    ///
+    /// 返回最近一次刷新后的 10 段电平（0..1，没有 dB 换算），UI 直接画柱状图。
     pub fn band_values(&self) -> &[f32; NUM_BANDS] {
         &self.band_values
     }
 
     /// `spectrumReset()`：重算采样率相关的内部量并清空状态。
+    ///
+    /// 采样率 >48 kHz 时内部降到 /2 或 /4：`< 192 kHz` 用 2，`== 192 kHz` 用 4；
+    /// 然后清 `band_buf`（75010 个 f32）与滤波器。
     pub fn reset(&mut self) {
         if self.sample_rate > MAXIMUM_INTERNAL_SAMP_FREQ {
             if self.sample_rate < MAXIMUM_SAMP_FREQ {
@@ -315,6 +381,17 @@ impl Spectrum {
     ///
     /// `processing_on` 对应上游「没有 bypass 时才算频谱」，关掉时滤波器输入置零。
     /// `channel_count` 只允许 1 或 2。
+    ///
+    /// 返回 `false` 的情况：`frames == 0`、`channels` 不是 1/2、`samples` 短于
+    /// `frames*channels`、采样率非法；失败时不改任何状态。
+    ///
+    /// 采样率或声道数变化会触发 `reset()`（显示先清零）。`processing_on == false`
+    /// 时滤波器输入置 0，但 `in_1`/`in_2` 仍随输入滚动——重新打开时差分是连续的，
+    /// 不会因为“历史停住”产生一次尖峰。
+    ///
+    /// 高采样率时每 `internal_rate_ratio` 帧只处理 1 帧（直接跳采样，没有额外抗混叠
+    /// 滤波；带通本身已限带，上游同样这么做）。时间累计用 `frames / loop_inc` 个
+    /// 内部样本，所以刷新节奏与外部采样率无关。
     pub fn process(
         &mut self,
         samples: &[f32],
@@ -380,6 +457,9 @@ impl Spectrum {
     }
 
     /// 到刷新点时把各段电平写进环形缓冲，并把延迟后的值取出来。
+    ///
+    /// 先写后读：写入位置是本帧，读出位置是本帧往前 `delay_count` 个刷新帧；
+    /// `buffer_index` 每次前进 10 个槽（一段一个），到 `10*MAX_BAND_BUFFER_LEN` 回绕。
     fn store_levels(&mut self) {
         for band in 0..self.num_bands {
             self.band_buf[self.buffer_index + band] = self.filters[band].level;
@@ -409,6 +489,7 @@ impl Spectrum {
         }
     }
 
+    /// 只清显示与滤波器，不动 `band_buf`（保留延迟环里已有的历史）。
     fn becomes_zero(&mut self) {
         self.band_values = [0.0; NUM_BANDS];
         for filter in &mut self.filters {
@@ -417,6 +498,9 @@ impl Spectrum {
     }
 
     /// `spectrumReset()` 里的系数与平滑系数更新。
+    ///
+    /// `alpha = exp(-time_constant / internal_rate)` 用 f64 算再落 f32（上游是 double）；
+    /// `gain` 除以声道数：双声道输入相加后能量是单声道的 2 倍，除回去才与单声道一致。
     fn update_smoothing(&mut self) {
         // 上游：alpha = exp(-time_constant / internal_samp_freq)，用 double 算再落 float。
         let alpha = (-(f64::from(self.time_constant)) / f64::from(self.internal_sample_rate)).exp();
@@ -524,6 +608,7 @@ mod tests {
     }
 
     #[test]
+    // 非法帧数/声道/长度/采样率/参数都必须返回 false 且不 panic。
     fn rejects_bad_arguments() {
         let mut spectrum = Spectrum::new(DEFAULT_REFRESH_SECS, 0.0);
         let buffer = vec![0.0; 64];
@@ -538,6 +623,7 @@ mod tests {
     }
 
     #[test]
+    // 位技巧开方在 1e-4..1 范围内的相对误差 < 7%（上游语义，别换成 sqrt）。
     fn approx_sqrt_is_close_to_the_real_thing() {
         for value in [0.0001_f32, 0.01, 0.25, 0.5, 0.999] {
             let approx = approx_sqrt(value);

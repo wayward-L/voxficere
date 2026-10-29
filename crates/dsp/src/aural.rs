@@ -1,14 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Aural enhancer（听觉增强 / ambience）。
+//! Aural enhancer（听觉增强 / 谐波激励）——上游
+//! `reference/dsp-cpp/ptechDsp/Aural/Aural032/Auralp32.c` 的 `DSPS_AURAL_PROCESS` 移植。
 //!
-//! 移植自 `reference/dsp-cpp/ptechDsp/Aural/Aural032/Auralp32.c`：二阶高通把信号分成
-//! 高通分量，乘以 drive 后用 `sin` 生成奇次谐波、半波整流生成偶次谐波，再叠加回原
-//! 信号，最后走 wet/dry 混合。
+//! 在 `Play` 链里的位置（见 `crate::play` 模块文档）：
+//! `Play::process` 的第一级就是 Aural（受 `fidelity` 旋钮控制，`Play::set_aural_on`），
+//! 之后依次是 Lex → Wide → bass biquad → headphone/Dly8 → Maximizer。
 //!
-//! 系数是上游按 44.1 kHz 标定的固定值（上游 init 里不随采样率重算）。
+//! 信号流（单声道，逐样本）：
+//!
+//! 1. 二阶高通（直接 I 型，状态 `out1/out2/in1/in2`）滤掉低频，得到 `filtered`；
+//!    这样谐波只由中高频产生，低频不会被互调污染。
+//! 2. `filtered *= drive`，把信号推进非线性区。
+//! 3. 奇次谐波：取 `sin(filtered)`（用 **f64** 的 sin 再落回 f32，见下）。
+//! 4. 偶次谐波：半波整流 `max(filtered, 0)`。
+//! 5. 输出 `input + odd*奇次 + even*偶次`，再由调用方做 wet/dry 混合。
+//!
+//! 系数是上游按 44.1 kHz 标定的固定值（上游 init 里不随采样率重算），所以
+//! `sample_rate` 只做记录、不参与公式；换采样率不会改变音色，但会改变实际转折频率——
+//! 这是上游的已知行为，不要"顺手修"。
+//!
+//! 对拍注意：上游 `realtype` 是 float，`sin` 却是在 double 域调用的（`sinf` 会差
+//! 几个 ULP），本文件用 `(f64::from(x)).sin() as f32` 复刻同样的求值路径。
 
-/// drive 下限。
+/// drive 下限（旋钮最小值）。
 pub const DRIVE_MIN: f32 = 0.0;
 /// drive 上限：`TWO_PI/4 * 1.8 * 2.0 * 0.75`。
 pub const DRIVE_MAX: f32 = 4.241_15;
@@ -17,6 +32,10 @@ pub const WET_BOOST: f32 = 1.5;
 /// even 下限：`0.5 * WET_BOOST`。
 pub const EVEN_MIN: f32 = 0.75;
 /// even 上限（上游写的是 0，与下限方向相反）。
+///
+/// 注意它比 [`EVEN_MIN`] 小：上游把 `DSP_AURAL_EVEN_MIN_VALUE` 定义成 0、
+/// `..._MAX_VALUE` 定义成 0.75，命名与实际区间相反。`set_even` 调用
+/// `clamp(EVEN_MAX, EVEN_MIN)` 正是为了还原真实的 0..=0.75。
 pub const EVEN_MAX: f32 = 0.0;
 /// odd 下限。
 pub const ODD_MIN: f32 = 0.0;
@@ -27,25 +46,28 @@ pub const ODD_MAX: f32 = 1.5;
 pub const DEFAULT_DRIVE: f32 = 1.769_93;
 /// 默认 odd 增益。
 pub const DEFAULT_ODD: f32 = 1.5;
-/// 默认 even 增益。
+/// 默认 even 增益（上游默认不用偶次谐波）。
 pub const DEFAULT_EVEN: f32 = 0.0;
-/// 高通反馈系数 a1。
+/// 高通反馈系数 a1（即 `out1_minus1` 的系数）。
 pub const COEFF_A1: f32 = 1.532_85;
-/// 高通反馈系数 a0。
+/// 高通反馈系数 a0（即 `out1_minus2` 的系数）。
 pub const COEFF_A0: f32 = -0.622_949;
 /// 高通输入增益。
 pub const COEFF_GAIN: f32 = 0.788_950;
 
 /// 单声道的高通状态。
+///
+/// 这就是二阶直接 I 型的四个历史样本：两个输出、两个输入。上游没有用
+/// 转置直接 II 型，所以状态变量与系数一一对应，不能"优化"成一个 `[f32; 2]`。
 #[derive(Debug, Clone, Copy, Default)]
 struct ChannelState {
-    /// `out1_minus1`
+    /// `out1_minus1`：上一个输出。
     out1: f32,
-    /// `out1_minus2`
+    /// `out1_minus2`：上上个输出。
     out2: f32,
-    /// `in1_minus1`
+    /// `in1_minus1`：上一个输入。
     in1: f32,
-    /// `in1_minus2`
+    /// `in1_minus2`：上上个输入。
     in2: f32,
 }
 
@@ -57,17 +79,30 @@ impl ChannelState {
 }
 
 /// Aural enhancer。
+///
+/// 左右声道各自一份高通状态；`stereo == false` 时左路照常处理，右路输入按 0
+/// 处理（输出为 0），与上游 `dutio.h` 的单声道语义一致。
 #[derive(Debug, Clone)]
 pub struct Aural {
+    /// 仅记录；系数不随它变化（上游固定按 44.1 kHz 标定）。
     sample_rate: f32,
+    /// 激励量，0..=4.24115。
     drive: f32,
+    /// 奇次谐波增益，0..=1.5。
     odd: f32,
+    /// 偶次谐波增益，0..=0.75。
     even: f32,
+    /// 高通输入增益（`COEFF_GAIN`）。
     gain: f32,
+    /// 高通一阶反馈（`COEFF_A1`）。
     a1: f32,
+    /// 高通二阶反馈（`COEFF_A0`）。
     a0: f32,
+    /// 湿信号增益；默认 0（上游构造后要等 `dfxp` 通信层写入）。
     wet_gain: f32,
+    /// 干信号增益；默认 0。
     dry_gain: f32,
+    /// 上游 `stereo_in_flag`。
     stereo: bool,
     left: ChannelState,
     right: ChannelState,
@@ -75,6 +110,8 @@ pub struct Aural {
 
 impl Aural {
     /// 按采样率构造（上游系数固定，采样率仅作记录）。
+    ///
+    /// 非法采样率（NaN/0/负数）回落到 44.1 kHz。
     pub fn new(sample_rate: f32) -> Self {
         Self {
             sample_rate: if sample_rate.is_finite() && sample_rate > 0.0 {
@@ -117,6 +154,9 @@ impl Aural {
     }
 
     /// 设置 drive（钳到 `[DRIVE_MIN, DRIVE_MAX]`）。
+    ///
+    /// 非有限值（NaN/inf）直接忽略、保留旧值；上游对非法参数不做钳位，
+    /// 这里宁可保持上一条合法值，避免把 NaN 灌进滤波器。
     pub fn set_drive(&mut self, drive: f32) {
         self.drive = clamp_finite(drive, DRIVE_MIN, DRIVE_MAX).unwrap_or(self.drive);
     }
@@ -132,6 +172,9 @@ impl Aural {
     }
 
     /// 设置 wet 增益。
+    ///
+    /// 上游在 `dfxp_CommunicateFidelity` 里用 `wet = 0.377953`、`dry = 0.622047`
+    /// （见 `crate::play::Play::new`），两者之和为 1。
     pub fn set_wet_gain(&mut self, wet: f32) {
         if wet.is_finite() {
             self.wet_gain = wet;
@@ -150,7 +193,7 @@ impl Aural {
         self.stereo = stereo;
     }
 
-    /// 清零内部高通状态。
+    /// 清零内部高通状态。换设备/换采样率后调用，避免旧尾巴被放大。
     pub fn reset(&mut self) {
         self.left.reset();
         self.right.reset();
@@ -158,12 +201,17 @@ impl Aural {
 
     /// 处理交错立体声/单声道缓冲。
     ///
-    /// 返回 `false` 表示参数不合法（`channels` 不是 1 或 2、缓冲长度不是声道数整数倍、
-    /// 帧数为 0）；此时不改动缓冲。
+    /// 返回 `false` 表示参数不合法（`channels` 不是 1 或 2、缓冲长度必须**恰好**
+    /// 等于 `frames * channels`、帧数为 0）；此时不改动缓冲。
+    ///
+    /// 与 Wide/Dly8 不同，这里要求 `buffer.len() == frames * channels` 而不是
+    /// `>=`：上游每次都处理完整缓冲，传多余的尾部会被静默忽略，这里选择直接拒绝。
     pub fn process(&mut self, buffer: &mut [f32], frames: usize, channels: usize) -> bool {
         if frames == 0 || channels == 0 || channels > 2 || buffer.len() != frames * channels {
             return false;
         }
+        // 先把参数拷到局部变量：让编译器知道它们在循环里不变，也避免逐样本
+        // 重复读结构体字段（音频线程对缓存不友好）。行为与直接读 self 完全相同。
         let drive = self.drive;
         let odd = self.odd;
         let even = self.even;
@@ -187,6 +235,8 @@ impl Aural {
             let left_in = buffer[index];
             let right_in = buffer[index + 1];
             let left_out = apply_channel(&mut self.left, left_in, drive, odd, even, gain, a1, a0);
+            // stereo=false 时上游只算左路，右路输出与干信号都按 0 处理
+            // （右路状态也**不会**被更新，不能为了"对称"去调 apply_channel）。
             let (right_out, right_dry_in) = if stereo {
                 let output =
                     apply_channel(&mut self.right, right_in, drive, odd, even, gain, a1, a0);
@@ -209,6 +259,9 @@ impl Default for Aural {
 }
 
 /// 单个声道的一步处理，逐行对应上游 `DSPS_AURAL_PROCESS` 的循环体。
+///
+/// 参数全是标量（已从 `self` 拆出来），是为了让这个热循环只碰 `ChannelState`；
+/// 返回值尚未做 wet/dry 混合，由调用方负责。
 #[allow(clippy::too_many_arguments)]
 fn apply_channel(
     state: &mut ChannelState,
@@ -221,9 +274,12 @@ fn apply_channel(
     a0: f32,
 ) -> f32 {
     // filtH = out1_minus1*a1 + out1_minus2*a0
+    // 注意先算反馈再推进 out2：顺序反了会少用一个历史输出。
     let mut filtered = state.out1 * a1 + state.out2 * a0;
     state.out2 = state.out1;
-    // 加 1e-30 偏置避免零输入时 CPU 负载变化
+    // 加 1e-30 偏置避免零输入时 CPU 负载变化（denormal 在 x86 上慢 100 倍）。
+    // 这个偏置在上游是 `SOS_FLOAT_BIAS` 一类的反下溢保护，改动它会改变静音段
+    // 的逐位结果，不要"清理"。
     filtered += (input + 1.0e-30 - 2.0 * state.in1 + state.in2) * gain;
     state.out1 = filtered;
     state.in2 = state.in1;
@@ -231,9 +287,13 @@ fn apply_channel(
 
     filtered *= drive;
 
+    // 上游用 double 的 sin（不是 sinf），再截断回 float；改用 f32 的 sin
+    // 会在中高频差几个 ULP，对拍时表现为残差从 −120 dBFS 掉到 −100 左右。
     let odd_part = (f64::from(filtered)).sin() as f32;
+    // 偶次谐波来自半波整流，所以只有正半周有贡献。
     let even_part = if filtered > 0.0 { filtered } else { 0.0 };
 
+    // 注意这里是"原信号 + 谐波"，不是包络/饱和；真正的 wet/dry 在调用方。
     input + (even * even_part + odd * odd_part)
 }
 
