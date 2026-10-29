@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! 全局热键（X11 的 `XGrabKey`）。
 //!
+//! X11 没有「注册快捷键」的协议，能做的是在根窗口上**被动抢占**某个
+//! (修饰键, keycode) 组合：抢到以后这个组合的按键事件先给我们，别的程序收不到
+//! （`owner_events=true`，不抢焦点窗口的普通输入）。因此这里只在 X11 上可用。
+//!
 //! Wayland 下没有等价的「抢占按键」机制，只能走 portal 的
-//! `org.freedesktop.portal.GlobalShortcuts`；这里先实现 X11 路径，
-//! Wayland 由后面的 ADR 单独处理。
+//! `org.freedesktop.portal.GlobalShortcuts`（需要 portal 后端支持、由用户在
+//! 合成器弹出的对话框里确认）；这里先实现 X11 路径，Wayland 由后面的 ADR 单独处理。
+//! 纯 Wayland 会话里 `x11rb::connect` 会失败，调用方只告警、不影响音频服务。
+//!
+//! 线程模型：[`spawn`] 起 `voxficere-hotkey` 线程，连接、抢占、事件轮询都在里面；
+//! 热键触发只往 mpsc 里发 [`DesktopAction::TogglePower`]，和托盘走同一条意图通道。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,17 +27,23 @@ use crate::DesktopAction;
 pub struct Combo {
     /// Ctrl。
     pub ctrl: bool,
-    /// Alt。
+    /// Alt（X11 的 Mod1；绝大多数键盘布局把它给 Alt）。
     pub alt: bool,
     /// Shift。
     pub shift: bool,
-    /// Super（Windows 键）。
+    /// Super（Windows 键，X11 的 Mod4）。
     pub super_key: bool,
     /// 主键：单个小写字母/数字，或 `f1`..`f12`。
     pub key: String,
 }
 
 /// 热键解析失败的原因。
+///
+/// 分两类：
+/// - 解析期（[`Self::Empty`]、[`Self::UnknownModifier`]、[`Self::MissingKey`]、
+///   [`Self::UnknownKey`]）：[`parse`] 直接返回，应用能立刻告诉用户「写法不对」。
+/// - 运行期（[`Self::Display`]、[`Self::AlreadyGrabbed`]）：监听线程连上 X 之后才
+///   知道，[`spawn`] 已经返回了，只能让线程结束（见 [`spawn`] 的说明）。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum HotkeyError {
     /// 规格为空。
@@ -54,6 +68,13 @@ pub enum HotkeyError {
 
 impl Combo {
     /// 修饰键掩码（不含 NumLock/CapsLock）。
+    ///
+    /// 用 X11 的修饰位：Shift=1、Lock=2、Control=4、Mod1=8、Mod2=16、Mod4=64。
+    /// Alt 映射到 Mod1、Super 映射到 Mod4 是各发行版的通行约定，个别键盘布局
+    /// 可能把 Mod1 给别的键——真遇到就由用户换一个组合。
+    ///
+    /// 这里故意不带 Lock/Mod2：是否带锁键由 [`run`] 在抢占时用四个变体展开，
+    /// 否则开着 NumLock 时热键就失效了。
     pub fn modifier_mask(&self) -> u16 {
         let mut mask = 0;
         if self.ctrl {
@@ -72,12 +93,24 @@ impl Combo {
     }
 
     /// 主键的 X keysym。
+    ///
+    /// Latin-1 范围内的字母/数字，其 keysym 值恰好等于 ASCII（X11 规范），所以
+    /// [`keysym_of`] 能直接做字符到数值的转换；返回 0 表示不支持该键。
     pub fn keysym(&self) -> Keysym {
         keysym_of(&self.key)
     }
 }
 
 /// 把 `"Ctrl+Alt+M"` 这样的规格解析成 [`Combo`]。
+///
+/// 语法：`修饰键(+修饰键)*+主键`，大小写不敏感、每个 token 前后空白会被去掉。
+/// - 最后一个 token 一律当主键，前面的必须是修饰键（`ctrl`/`control`、`alt`、
+///   `shift`、`super`/`meta`/`win`/`cmd`）。
+/// - 结尾空 token（`"Ctrl+"`）报 [`HotkeyError::MissingKey`]；中间空 token
+///   （`"Ctrl++M"`）报 [`HotkeyError::UnknownModifier`]，两者报错不同是为了好懂。
+/// - 至少要有一个修饰键：裸键会被全局抢占，所有应用的这个键都收不到。
+///
+/// 只做静态校验；是否已被别的程序占用，要等 [`run`] 里 `XGrabKey` 才知道。
 pub fn parse(spec: &str) -> Result<Combo, HotkeyError> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
@@ -93,6 +126,7 @@ pub fn parse(spec: &str) -> Result<Combo, HotkeyError> {
     };
 
     let mut parts = trimmed.split('+').map(str::trim).peekable();
+    // 用 peekable 判断「是不是最后一个」：最后一个 token 是主键，其余是修饰键。
     while let Some(part) = parts.next() {
         if part.is_empty() {
             // `Ctrl+` 这种尾部空的按「缺主键」报，比报未知修饰键更好懂。
@@ -130,6 +164,13 @@ pub fn parse(spec: &str) -> Result<Combo, HotkeyError> {
     Ok(combo)
 }
 
+/// 主键名 → X keysym；不支持的键返回 0。
+///
+/// 有意只支持 a-z、0-9、f1-f12：热键是给人按的，够用即可。0 在 X11 里不是合法
+/// keysym，正好拿来当「无效」哨兵。`f1`..`f12` 的 keysym 是规范里固定的连续区间
+/// `0xffbe`..`0xffc9`。
+///
+/// 调用方保证 `key` 已经是小写（[`parse`] 转过了）。
 fn keysym_of(key: &str) -> Keysym {
     let mut chars = key.chars();
     if let (Some(single), None) = (chars.next(), chars.next()) {
@@ -157,8 +198,14 @@ fn keysym_of(key: &str) -> Keysym {
 }
 
 /// 热键句柄：`shutdown()` 让监听线程退出并释放按键。
+///
+/// 没有 `Drop`：监听线程每 20 ms 看一次 `stop`，主程序不必等它 join；不调
+/// `shutdown()` 也只是让这个线程空转到进程结束（不阻塞退出）——所以 `main` 里
+/// 直接 drop 句柄是安全的。
 pub struct HotkeyHandle {
+    /// 置 true 后监听线程退出。
     stop: Arc<AtomicBool>,
+    /// 注册的热键原文（日志用）。
     spec: String,
 }
 
@@ -175,6 +222,10 @@ impl HotkeyHandle {
 }
 
 /// 在 X11 上抢占 `combo`，按下时向 `actions` 发 [`DesktopAction::TogglePower`]。
+///
+/// 返回 `Ok` 只代表**监听线程起来了**：连接 X、抢占用键都发生在线程里，失败只会
+/// 让线程结束（错误被 `let _ =` 丢弃），对外表现为「按热键没反应」。要在启动期就
+/// 报错，得把 connect/grab 挪到 `spawn` 里同步做，代价是阻塞启动，这里没有这么做。
 pub fn spawn(combo: Combo, actions: Sender<DesktopAction>) -> Result<HotkeyHandle, HotkeyError> {
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = stop.clone();
@@ -191,6 +242,9 @@ pub fn spawn(combo: Combo, actions: Sender<DesktopAction>) -> Result<HotkeyHandl
 
 impl Combo {
     /// 便于日志的可读形式。
+    ///
+    /// 顺序固定 `Ctrl+Alt+Shift+Super+主键`（主键大写），与用户写的顺序无关；
+    /// [`HotkeyError::AlreadyGrabbed`] 的文案也用它，便于对照日志。
     pub fn describe(&self) -> String {
         let mut parts = Vec::new();
         if self.ctrl {
@@ -210,11 +264,25 @@ impl Combo {
     }
 }
 
+/// 监听线程主体：连 X → 抢键 → 轮询 KeyPress → 退出时释放。
+///
+/// 几个容易踩的点：
+/// - `x11rb::connect(None)` 读 `$DISPLAY`；纯 Wayland 会话没有可连的 X server，
+///   这里会返回 [`HotkeyError::Display`]，线程结束。
+/// - 键码不能按字符硬编码：同一个 keysym 在不同键盘映射里对应不同 keycode，必须
+///   查服务端给的表（[`keysym_to_keycode`]）。
+/// - 四种修饰变体都要抢：NumLock 是 Mod2、CapsLock 是 Lock，它们会让实际生效的
+///   修饰位多出高位，只抢基础掩码的话开着锁键就收不到。
+/// - 每个 `grab_key` 后面都 `.check()`：X 的错误是异步回的，不 check 就不知道
+///   这个组合是不是已经被别的程序占了。
+/// - 20 ms 轮询一次而不是阻塞等事件：`stop` 置位后最迟一个周期就能退出，退出前
+///   还会握手释放 grab。
 fn run(
     combo: Combo,
     actions: Sender<DesktopAction>,
     stop: Arc<AtomicBool>,
 ) -> Result<(), HotkeyError> {
+    // 默认屏幕的根窗口：被动 grab 挂在根窗口上，才能做到「全局」。
     let (connection, screen) =
         x11rb::connect(None).map_err(|error| HotkeyError::Display(error.to_string()))?;
     let root = connection
@@ -259,6 +327,7 @@ fn run(
             Ok(event) => event,
             Err(error) => return Err(HotkeyError::Display(error.to_string())),
         };
+        // 只认按下、且 keycode 对得上的事件；接收端没了（应用已退出）就结束线程。
         if let Some(x11rb::protocol::Event::KeyPress(press)) = event
             && press.detail == keycode
             && actions.send(DesktopAction::TogglePower).is_err()
@@ -268,11 +337,18 @@ fn run(
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 
+    // 显式释放基础变体；其余三个变体随连接关闭由 X 服务端回收（客户端断开时
+    // 它的所有 grab 都会被释放）。
     let _ = connection.ungrab_key(keycode, root, ModMask::from(base));
     let _ = connection.flush();
     Ok(())
 }
 
+/// keysym → keycode：扫服务端给的 keyboard mapping。
+///
+/// 映射是一张扁平数组，每个 keycode 占 `keysyms_per_keycode` 个槽（同一个键的
+/// 无修饰/Shift/AltGr 等变体连在一起）。按块扫，找到第一个包含目标 keysym 的
+/// keycode 就返回。keycode 在 X 协议里是 8 位，转换失败（表异常）时返回 `None`。
 fn keysym_to_keycode(connection: &impl Connection, keysym: Keysym) -> Option<u8> {
     let setup = connection.setup();
     let min = setup.min_keycode;
@@ -301,6 +377,7 @@ mod tests {
 
     use super::*;
 
+    /// 规格 → 结构体的往返，顺带锁住 `describe()` 的输出格式（日志/错误文案都靠它）。
     #[test]
     fn parses_modifiers_and_key() {
         let combo = parse("Ctrl+Alt+M").unwrap();
@@ -312,6 +389,7 @@ mod tests {
         assert_eq!(combo.describe(), "Ctrl+Alt+M");
     }
 
+    /// 别名、大小写、空白都要能处理；F 键的 keysym 是固定值（不许算错）。
     #[test]
     fn accepts_aliases_and_is_case_insensitive() {
         let combo = parse(" SUPER + shift + F5 ").unwrap();
@@ -323,6 +401,8 @@ mod tests {
         assert_eq!(parse("win+3").unwrap().keysym(), u32::from('3'));
     }
 
+    /// 必须拒绝的写法：空、缺主键、未知修饰键/主键、以及裸键（裸键会吞掉所有应用
+    /// 的同名按键，这是全局抢占最危险的一种）。
     #[test]
     fn rejects_specs_that_must_not_be_grabbed() {
         assert_eq!(parse("  ").unwrap_err(), HotkeyError::Empty);
@@ -338,6 +418,7 @@ mod tests {
         ));
     }
 
+    /// 锁住 X11 的修饰位数值：Alt 是 Mod1(8)、Super 是 Mod4(0x40)，写错就会抢错键。
     #[test]
     fn modifier_mask_matches_x11_bits() {
         assert_eq!(

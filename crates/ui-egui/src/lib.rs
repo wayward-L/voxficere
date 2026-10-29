@@ -4,6 +4,22 @@
 //! 这一层是薄的：只订阅引擎事件、渲染、把用户操作变成命令。它没有特权，也不能
 //! 直接触碰 DSP（`AGENTS.md` 与 ADR-0012）。
 //!
+//! # 与其他层的关系
+//!
+//! - 控制通道客户端是 `voxficere_automation::ControlClient`：UI 与 CLI 走同一条
+//!   Unix socket，命令 id 形如 `dsp.set_effect`；本 crate 不依赖 engine/audio-io。
+//! - 桌面集成（托盘、全局热键）在 `voxficere_desktop`，它也不依赖本 crate；两边
+//!   通过 [`Intent`] 通信，由 `apps/voxficere` 在两个枚举之间做翻译（分层只允许
+//!   apps 同时看到两边）。
+//! - 状态是「拉」的：每帧调 `app.status` 拿快照（见 `app.rs`）；`state.changed`
+//!   事件只用来触发重绘，不携带数据。
+//!
+//! # 字体
+//!
+//! 中文依赖运行时发现的系统 CJK 字体（`fonts.rs`）：不打包字体是为了避免十几 MB
+//! 的体积与字体许可/资产登记（AGENTS.md 要求登记资产），代价是缺字时只能降级为
+//! 方块 + 一条告警。
+//!
 //! M0 只有主题令牌；窗口、托盘、热键在 M4 落地。
 
 use eframe::egui;
@@ -17,10 +33,13 @@ pub use app::{Intent, VoxficereApp};
 pub use i18n::{Language, Strings};
 pub use state::{Command, EngineSnapshot};
 
-/// 窗口标题与托盘名（产品显示名，全小写）。
+/// 窗口标题与托盘名（产品显示名，全小写；托盘/窗口/日志共用这一个常量）。
 pub const APP_NAME: &str = "voxficere";
 
 /// 视觉令牌。M4 起由这里统一供色，避免组件里散落魔法值。
+///
+/// 每个分量是 0..=1 的 sRGB 值；`app::color` 负责乘 255 转成 `egui::Color32`。
+/// 这个区间由下面的单测守住（越界会被 `from_rgb` 静默截断，颜色就不对了）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tokens {
     /// 窗口背景。
@@ -36,7 +55,7 @@ pub struct Tokens {
 }
 
 impl Tokens {
-    /// 默认深色主题。
+    /// 默认深色主题（`Default` 也指向它）。
     pub const DARK: Self = Self {
         background: [0.07, 0.08, 0.09],
         foreground: [0.92, 0.93, 0.94],
@@ -62,6 +81,9 @@ impl Default for Tokens {
 }
 
 /// 主界面分页（v1 只有一页，保留枚举给 M4 的双视图留口子）。
+///
+/// 目前界面代码并不读这个枚举（`app.rs` 直接画 Main）；保留它是为了让「以后加
+/// 第二页」不需要改公开 API。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {
     /// 效果与 EQ。
@@ -78,8 +100,16 @@ pub fn run() -> eframe::Result {
 }
 
 /// 带桌面意图通道启动主窗口（托盘 / 全局热键）。
+///
+/// `intents` 来自 `apps/voxficere`：托盘点击、热键按下都会变成 [`Intent`] 从这里
+/// 进来。UI 自己既不产生这些动作，也不关心来源是托盘还是热键。
+///
+/// 与 [`run`] 的区别只有这个通道，其余完全相同；两者都必须在主线程调用（见
+/// 函数体注释）。
 pub fn run_with_intents(intents: Option<std::sync::mpsc::Receiver<Intent>>) -> eframe::Result {
     let options = eframe::NativeOptions {
+        // 默认 980×660、最小 720×480：最小尺寸保证顶栏 + 左侧预设栏 + 中央滑块
+        // 在窄窗口下仍可操作（再小就只能横向滚动/截断）。
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([980.0, 660.0])
             .with_min_inner_size([720.0, 480.0])
@@ -92,6 +122,9 @@ pub fn run_with_intents(intents: Option<std::sync::mpsc::Receiver<Intent>>) -> e
         APP_NAME,
         options,
         Box::new(|context| {
+            // 字体要在 App 创建前装好：`install` 只调 `Context::set_fonts`，egui
+            // 到首帧才真正加载字体，所以这里失败不会 panic——字形是否覆盖汉字
+            // 由 `VoxficereApp::check_fonts` 在首帧后再校验。
             match crate::fonts::install(&context.egui_ctx) {
                 Some(path) => eprintln!("{APP_NAME}: 界面字体 {}", path.display()),
                 None => eprintln!(
@@ -100,6 +133,7 @@ pub fn run_with_intents(intents: Option<std::sync::mpsc::Receiver<Intent>>) -> e
                 ),
             }
             let app = VoxficereApp::new();
+            // 没有桌面集成（测试、直接跑 UI）时不注入意图通道。
             Ok(Box::new(match intents {
                 Some(intents) => app.with_intents(intents),
                 None => app,

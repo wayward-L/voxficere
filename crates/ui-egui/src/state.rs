@@ -3,6 +3,13 @@
 //!
 //! 这里不碰 socket、不碰 DSP：只把 `app.status` 的 JSON 解析成快照，把用户操作变成
 //! `(命令 id, 参数)` 二元组。`crate::app` 负责把二元组交给控制通道，测试只测这一层。
+//!
+//! 约定：
+//! - 快照只取界面画一屏要用的字段，**不是**引擎状态的完整拷贝；缺字段一律回落默认，
+//!   这样引擎加字段不会把旧界面弄坏（前向兼容），少字段时界面也只是少显示一点。
+//! - 命令的 `params` 键名必须与引擎的命令参数结构一致（两侧各有一份 serde 定义）。
+//!   这里只负责拼形状，校验（范围、设备是否存在、预设名是否合法）由引擎做，失败时
+//!   回结构化错误，界面把 `message` 显示在顶栏。
 
 use serde_json::{Value, json};
 use voxficere_model::Effect;
@@ -35,6 +42,10 @@ pub struct EngineSnapshot {
 }
 
 impl Default for EngineSnapshot {
+    /// 连上引擎之前、或某个字段没给时的兜底值。
+    ///
+    /// 默认「处理开、EQ 开」而不是全关：首帧还没拿到状态时，界面显示成正常运行
+    /// 比显示成全关更接近真实（引擎启动时默认就是开的），不会闪一下。
     fn default() -> Self {
         Self {
             power: true,
@@ -54,8 +65,17 @@ impl Default for EngineSnapshot {
 
 impl EngineSnapshot {
     /// 从 `app.status` 的 `result` 解析；缺字段时用默认值，不 panic。
+    ///
+    /// - `result` 不是 JSON 对象时返回 `None`：这是协议层出问题，不是「字段缺失」，
+    ///   调用方应当当作没拿到状态（保留旧快照）而不是显示一堆默认值。
+    /// - 字段逐个取、逐个回落，任一字段类型不对都不影响其他字段。
+    /// - `effects` 在 JSON 里是按效果 id 索引的对象，这里按 [`Effect::ALL`] 的顺序
+    ///   填回固定数组，界面就不用再查表。
+    /// - `bands` 里格式不对的项直接跳过，不因为一段坏数据整块丢掉。
     pub fn from_status(result: &Value) -> Option<Self> {
         let object = result.as_object()?;
+        // 先铺默认值再覆盖已知字段：`..Self::default()` 让「状态里新增但这里还不认识的
+        // 字段」自然被忽略。
         let mut snapshot = Self {
             power: object.get("power").and_then(Value::as_bool).unwrap_or(true),
             master_gain_db: number(object.get("master_gain_db")).unwrap_or(0.0),
@@ -99,11 +119,15 @@ impl EngineSnapshot {
     }
 }
 
+/// JSON 数字统一是 f64；界面只用到 f32 的精度（滑块的步进远大于尾数误差）。
 fn number(value: Option<&Value>) -> Option<f32> {
     value.and_then(Value::as_f64).map(|value| value as f32)
 }
 
 /// 一条要发给引擎的命令。
+///
+/// 命令 id 形如 `命名空间.动词`（见 AGENTS.md「一切都是命令」）：UI 与 CLI 走同一
+/// 条控制通道、同一套 id，引擎不区分调用方是谁。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Command {
     /// 命令 id，例如 `dsp.set_effect`。
@@ -123,11 +147,17 @@ impl Command {
 }
 
 /// 总开关。
+///
+/// 返回值是完整的 `status`，界面可以直接拿来刷新快照（见 `VoxficereApp::call` 的
+/// 调用处）。
 pub fn set_power(on: bool) -> Command {
     Command::new("dsp.set_power", json!({ "power": on }))
 }
 
 /// 某个效果的 0–10 值。
+///
+/// 返回值只有 `{effect, value, revision}`，不含其他字段，所以界面得靠轮询补齐
+/// 快照，不能像 [`set_power`] 那样整体回填。
 pub fn set_effect(effect: Effect, value: f32) -> Command {
     Command::new(
         "dsp.set_effect",
@@ -136,26 +166,33 @@ pub fn set_effect(effect: Effect, value: f32) -> Command {
 }
 
 /// master gain（dB）。
+/// 只改参数、返回 `{master_gain_db, revision}`。
 pub fn set_master_gain(db: f32) -> Command {
     Command::new("dsp.set_master_gain", json!({ "db": db }))
 }
 
 /// balance（dB）。
+/// 与 [`set_master_gain`] 同形：返回 `{balance_db, revision}`。
 pub fn set_balance(db: f32) -> Command {
     Command::new("dsp.set_balance", json!({ "db": db }))
 }
 
 /// volume leveling（0–4）。
+/// 返回值 `{volume_leveling_db, revision}`。
 pub fn set_leveling(db: f32) -> Command {
     Command::new("dsp.set_leveling", json!({ "db": db }))
 }
 
 /// EQ 总开关。
+/// 返回值 `{eq_on, revision}`。
 pub fn set_eq_on(on: bool) -> Command {
     Command::new("dsp.set_eq", json!({ "on": on }))
 }
 
 /// 单段频率与增益。
+///
+/// 频率和增益必须一次提交：引擎按 `index` 定位波段，分两次发会中间闪一下旧值。
+/// 返回值 `{index, revision}`。
 pub fn set_eq_band(index: usize, frequency_hz: f32, gain_db: f32) -> Command {
     Command::new(
         "dsp.set_eq_band",
@@ -164,22 +201,34 @@ pub fn set_eq_band(index: usize, frequency_hz: f32, gain_db: f32) -> Command {
 }
 
 /// 保存当前设置为预设。
+///
+/// 引擎把当前 settings 快照写成用户预设文件（`$XDG_DATA_HOME/voxficere/presets/*.vxf`），
+/// 返回 `{name, path}`。预设列表会变，界面随后要 `preset.list` 一次。
 pub fn save_preset(name: &str) -> Command {
     Command::new("preset.save", json!({ "name": name }))
 }
 
 /// 载入预设。
+///
+/// 会一次性改很多参数（效果值、增益、EQ……），所以界面发完要立刻 `poll()`，
+/// 否则要等下一次兜底轮询才看到新值。用户同名预设优先，其次才是内置预设。
 pub fn load_preset(name: &str) -> Command {
     Command::new("preset.load", json!({ "name": name }))
 }
 
 /// 列预设。
+///
+/// 没有任何参数，`params` 填 [`Value::Null`] 即可（这条命令的 dispatch 不解析参数）。
+/// 返回 `{directory, presets, builtin}`：前两者来自磁盘，`builtin` 是编译进引擎的
+/// 内置名。
 pub fn list_presets() -> Command {
     Command::new("preset.list", Value::Null)
 }
 
-/// 读状态。
 /// 记住界面语言（引擎写进 config.toml 的 `[ui] language`）。
+///
+/// 返回值是完整的 `status`，调用方可以立即回填快照。`tag` 用 `Language::tag()` 的
+/// 稳定形式（`zh_CN` / `en_US`），不是环境变量里的地域写法。
 pub fn set_language(tag: &str) -> Command {
     Command {
         id: "ui.set_language".to_owned(),
@@ -188,10 +237,14 @@ pub fn set_language(tag: &str) -> Command {
 }
 
 /// 开关开机自启。
+///
+/// 引擎按「自启 .desktop 文件是否存在」判断状态，没有可写的配置目录时直接拒绝。
+/// 返回 `{autostart}`，不是完整快照，界面等下次轮询纠正勾选框。
 pub fn set_autostart(enabled: bool) -> Command {
     Command::new("app.autostart", serde_json::json!({ "enabled": enabled }))
 }
 
+/// 读状态：快照的唯一来源（`state.changed` 触发与 2s 兜底轮询都走它）。
 pub fn status() -> Command {
     Command::new("app.status", Value::Null)
 }
