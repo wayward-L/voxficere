@@ -1,8 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! egui 主界面。
+//! egui 主界面（FxSound 布局的复刻，ADR-0035）。
 //!
 //! 薄客户端：所有操作都翻译成控制通道命令（[`crate::state`]），渲染只读本地快照。
 //! 没有 `/dev` 服务端时也要能启动，只是把错误显示出来而不是崩掉。
+//!
+//! # 布局（对齐上游 `FxProView`，「频谱隐藏」形态）
+//!
+//! 内容区固定 1040 宽、按窗口居中：
+//! - 顶行（y=12）：品牌竖条 + 名称；右侧状态/错误、电源按钮、汉堡菜单；
+//! - 双下拉框（y=56）：预设（40, 470×40）+ 输出设备（530, 470×40）；
+//! - 控制区（y=112）：左侧效果/高级控制面板（40, 168×257，`crate::controls`），
+//!   右侧 EQ 面板（224, 776×257，`crate::equalizer`）。
+//!
+//! 频谱区域不画：DSP 有 spectrum 模块但控制通道没有 `spectrum.get`，伪造实时
+//! 曲线会骗人；上游本身也有「隐藏频谱」的形态，布局坐标就是按它取的。
 //!
 //! # 状态同步方式
 //!
@@ -32,7 +43,8 @@ use voxficere_model::Effect;
 
 use crate::i18n::{Language, Strings};
 use crate::state::{self, Command, EngineSnapshot};
-use crate::{APP_NAME, Tokens};
+use crate::theme::{self, Palette};
+use crate::{APP_NAME, Tokens, controls, equalizer, settings, widgets};
 
 /// 轮询间隔。
 /// 状态兜底轮询；正常情况下事件会先把界面叫醒。
@@ -48,20 +60,38 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// 省电，又比 2 s 轮询跟手。
 const REPAINT_INTERVAL: Duration = Duration::from_millis(250);
 
+/// 内容区固定宽度（对齐 `FxProView::WIDTH`）。
+const CONTENT_WIDTH: f32 = 1040.0;
+/// 内容区左边距（下拉框与面板的 x，对齐上游）。
+const CONTENT_LEFT: f32 = 40.0;
+/// 下拉框尺寸与右列 x（对齐 `FxProView` 的 470×40 @ 40 / 530）。
+const COMBO_WIDTH: f32 = 470.0;
+const COMBO_HEIGHT: f32 = 40.0;
+const COMBO_Y: f32 = 56.0;
+const RIGHT_COLUMN_X: f32 = 530.0;
+/// 控制区 y（对齐上游无频谱时的 88 + 顶行占位）。
+const CONTROLS_Y: f32 = 112.0;
+/// 左侧控制面板与 EQ 面板的间距。
+const PANEL_GAP: f32 = 16.0;
+
 /// 主窗口应用。
 ///
 /// 所有字段都是「最后一次已知的良好状态」：渲染不阻塞、不查询，查询只发生在
 /// `logic()` 的轮询里。
 pub struct VoxficereApp {
-    /// 控制通道客户端；`None` = 还没连上（顶栏显示断开 + 重连按钮）。
+    /// 控制通道客户端；`None` = 还没连上（顶行显示断开 + 重连按钮）。
     client: Option<ControlClient>,
     /// 最近一次 `app.status` 的解析结果。
     snapshot: EngineSnapshot,
-    /// 预设名列表（用户预设在前、内置预设在后）。
-    presets: Vec<String>,
-    /// 「保存为」输入框的内容；默认名只是方便用户，不写入任何配置。
+    /// 用户预设名（`preset.list` 的 `presets`）。
+    presets_user: Vec<String>,
+    /// 内置预设名（`preset.list` 的 `builtin`）。
+    presets_builtin: Vec<String>,
+    /// 界面记住的「当前预设」（引擎不跟踪这个；最后载入/保存的名字，仅显示用）。
+    current_preset: Option<String>,
+    /// 「保存预设」对话框里的名字输入；默认名只是方便用户，不写入任何配置。
     preset_name: String,
-    /// 最近一次失败的错误信息，顶栏红字显示；成功后清空。
+    /// 最近一次失败的错误信息，顶行红字显示；成功后清空。
     error: Option<String>,
     /// 上次成功轮询的时刻，用来判断是否超过 [`POLL_INTERVAL`]。
     last_poll: Instant,
@@ -75,6 +105,71 @@ pub struct VoxficereApp {
     strings: &'static Strings,
     /// 字体字形只在首帧后检查一次，这个标志防止每帧重复检查。
     fonts_checked: bool,
+    /// 左侧面板当前显示效果视图（`false` = 高级 EQ 控制）；纯界面状态，不持久化。
+    effects_shown: bool,
+    /// 设置窗口是否打开。
+    settings_open: bool,
+    /// 设置窗口当前页。
+    settings_tab: settings::Tab,
+    /// 「保存预设」对话框是否打开。
+    save_dialog_open: bool,
+    /// 导入/导出 .fac 对话框（`Some` = 打开中）。
+    fac_dialog: Option<FacDialog>,
+    /// .fac 对话框里的路径输入。
+    fac_path: String,
+}
+
+/// 导入或导出 .fac（决定对话框标题与按确定时发哪条命令）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FacDialog {
+    /// 导入 .fac 预设。
+    Import,
+    /// 导出当前设置为 .fac。
+    Export,
+}
+
+/// 一帧里用户触发的动作（绘制阶段收集，绘制后统一执行）。
+///
+/// 拆成「先收集、后执行」是因为绘制回调要借 `self` 的字段，而执行要 `&mut self`
+/// （发命令、改状态）；混在一处会撞借用。
+#[derive(Debug, Clone, PartialEq)]
+enum Action {
+    /// 电源按钮。
+    TogglePower,
+    /// 预设下拉选了一项。
+    LoadPreset(String),
+    /// 设备下拉选了一项（`None` = 跟随系统默认）。
+    SelectDevice(Option<String>),
+    /// 效果滑块。
+    SetEffect(Effect, f32),
+    /// Master gain。
+    SetMasterGain(f32),
+    /// Volume leveling。
+    SetLeveling(f32),
+    /// Balance。
+    SetBalance(f32),
+    /// EQ 段数。
+    SetNumBands(usize),
+    /// EQ 全部段增益归零。
+    RestoreEqDefaults,
+    /// 单段 EQ（频率 + 增益成对）。
+    SetEqBand(usize, f32, f32),
+    /// 翻转左侧面板视图。
+    FlipControls,
+    /// 菜单：打开设置。
+    OpenSettings,
+    /// 设置页：切语言。
+    SetLanguage(Language),
+    /// 设置页：改自启。
+    SetAutostart(bool),
+    /// 菜单：打开「保存预设」对话框。
+    OpenSaveDialog,
+    /// 菜单：打开导入/导出 .fac 对话框。
+    OpenFacDialog(FacDialog),
+    /// 菜单：退出。
+    Quit,
+    /// 顶行：重连。
+    Reconnect,
 }
 
 /// 桌面集成层（托盘、全局热键）交给窗口的用户意图。
@@ -105,7 +200,9 @@ impl VoxficereApp {
         let mut app = Self {
             client: None,
             snapshot: EngineSnapshot::default(),
-            presets: Vec::new(),
+            presets_user: Vec::new(),
+            presets_builtin: Vec::new(),
+            current_preset: None,
             preset_name: String::from("my-preset"),
             error: None,
             // 把「上次轮询」倒拨一个周期：首帧的 `elapsed() >= POLL_INTERVAL` 立即
@@ -118,6 +215,12 @@ impl VoxficereApp {
             // 缓存解析结果，重复调用不重复读 TOML。
             strings: Strings::for_language(language),
             fonts_checked: false,
+            effects_shown: true,
+            settings_open: false,
+            settings_tab: settings::Tab::Audio,
+            save_dialog_open: false,
+            fac_dialog: None,
+            fac_path: String::new(),
         };
         app.try_connect();
         app
@@ -146,7 +249,7 @@ impl VoxficereApp {
             return;
         }
         self.fonts_checked = true;
-        // 已经在显示连接错误时不再叠加字体告警：顶栏只留一条更要紧的信息，
+        // 已经在显示连接错误时不再叠加字体告警：顶行只留一条更要紧的信息，
         // 免得两个问题互相挤占（连不上引擎时字体检查同样没有意义）。
         if !crate::fonts::covers_han(context) && self.error.is_none() {
             eprintln!(
@@ -178,15 +281,7 @@ impl VoxficereApp {
                 Intent::Quit => {
                     context.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                Intent::TogglePower => {
-                    // 以「界面当前显示的值」取反：用户看到的是快照，操作也基于它。
-                    let power = !self.snapshot.power;
-                    if let Some(result) = self.call(state::set_power(power))
-                        && let Some(snapshot) = EngineSnapshot::from_status(&result)
-                    {
-                        self.snapshot = snapshot;
-                    }
-                }
+                Intent::TogglePower => self.handle(Action::TogglePower, context),
             }
         }
     }
@@ -195,7 +290,7 @@ impl VoxficereApp {
     ///
     /// 成功：`poll()` 拿快照、`refresh_presets()` 拿预设列表，保证首帧就有内容；
     /// 失败：清掉 client、把错误交给 [`Strings::connect_error`]（带「先启动服务」的
-    /// 提示）显示在顶栏，界面其余部分照常渲染——所有控件在没客户端时点下去只会
+    /// 提示）显示在顶行，界面其余部分照常渲染——所有控件在没客户端时点下去只会
     /// 再记一次错，不会崩。
     fn try_connect(&mut self) {
         match ControlClient::connect_default() {
@@ -212,7 +307,7 @@ impl VoxficereApp {
         }
     }
 
-    /// 发一条命令；失败时把错误留在 `self.error`（顶栏红字显示）。
+    /// 发一条命令；失败时把错误留在 `self.error`（顶行红字显示）。
     ///
     /// 返回 `Option<Value>`：`None` = 没发出去或服务端拒绝。调用方只需要关心
     /// 「成功时怎么用返回值」，不必重复处理错误——这也是所有控件回调都走它的原因。
@@ -224,7 +319,7 @@ impl VoxficereApp {
         };
         match client.call(&command.id, command.params) {
             Ok(value) => {
-                // 成功即清错：顶栏不应该留一条已经被下一次成功操作推翻的旧错误。
+                // 成功即清错：顶行不应该留一条已经被下一次成功操作推翻的旧错误。
                 self.error = None;
                 Some(value)
             }
@@ -237,7 +332,7 @@ impl VoxficereApp {
 
     /// 拉一次完整状态；无论成败都刷新 `last_poll`。
     ///
-    /// 失败也等满一个周期再重试，避免服务端没起来时每帧都往顶栏写一条新错误。
+    /// 失败也等满一个周期再重试，避免服务端没起来时每帧都往顶行写一条新错误。
     fn poll(&mut self) {
         if let Some(result) = self.call(state::status())
             && let Some(snapshot) = EngineSnapshot::from_status(&result)
@@ -282,25 +377,103 @@ impl VoxficereApp {
         changed
     }
 
-    /// 重新拉取预设列表：用户预设在前，内置预设只补不重名（大小写不敏感）。
-    ///
-    /// 为什么用户预设优先：`preset.load` 解析同名时也是用户文件优先；如果列表里
-    /// 出现两条同名项，用户点哪条结果都一样，只会困惑。
+    /// 重新拉取预设列表（用户预设与内置预设分开存，下拉框分组显示）。
     fn refresh_presets(&mut self) {
         let Some(result) = self.call(state::list_presets()) else {
             return;
         };
-        let mut names = collect_names(&result, "presets");
-        // 同名时用户预设优先：它才是 `preset.load` 真正加载的那个。
-        for name in collect_names(&result, "builtin") {
-            if !names
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(&name))
-            {
-                names.push(name);
+        self.presets_user = collect_names(&result, "presets");
+        self.presets_builtin = collect_names(&result, "builtin");
+    }
+
+    /// 执行一个绘制阶段收集到的动作。
+    fn handle(&mut self, action: Action, context: &egui::Context) {
+        match action {
+            Action::TogglePower => {
+                // 以「界面当前显示的值」取反：用户看到的是快照，操作也基于它。
+                let power = !self.snapshot.power;
+                if let Some(result) = self.call(state::set_power(power))
+                    && let Some(snapshot) = EngineSnapshot::from_status(&result)
+                {
+                    self.snapshot = snapshot;
+                }
+            }
+            Action::LoadPreset(name) => {
+                if self.call(state::load_preset(&name)).is_some() {
+                    self.current_preset = Some(name);
+                    // 预设会一次性改很多参数，立刻拉一次状态，界面不用等 2 s
+                    // 的兜底轮询。
+                    self.poll();
+                }
+            }
+            Action::SelectDevice(name) => {
+                if self.call(state::select_device(name.as_deref())).is_some() {
+                    self.poll();
+                }
+            }
+            Action::SetEffect(effect, value) => {
+                self.call(state::set_effect(effect, value));
+            }
+            Action::SetMasterGain(db) => {
+                self.call(state::set_master_gain(db));
+            }
+            Action::SetLeveling(db) => {
+                self.call(state::set_leveling(db));
+            }
+            Action::SetBalance(db) => {
+                self.call(state::set_balance(db));
+            }
+            Action::SetNumBands(count) => {
+                if self.call(state::set_num_bands(count)).is_some() {
+                    // 段数变了 bands 会重建，立刻刷新快照。
+                    self.poll();
+                }
+            }
+            Action::RestoreEqDefaults => {
+                // 逐段把增益归零（频率不动）；引擎没有「一键重置 EQ」命令。
+                let bands = self.snapshot.bands.clone();
+                for (index, (frequency, _)) in bands.iter().enumerate() {
+                    self.call(state::set_eq_band(index, *frequency, 0.0));
+                }
+                self.poll();
+            }
+            Action::SetEqBand(index, frequency, gain) => {
+                self.call(state::set_eq_band(index, frequency, gain));
+            }
+            Action::FlipControls => {
+                self.effects_shown = !self.effects_shown;
+            }
+            Action::OpenSettings => {
+                self.settings_open = true;
+            }
+            Action::SetLanguage(language) => {
+                self.set_language(language);
+                // 同步给引擎：这样下次启动就还是这套语言。
+                // 用返回值里的 status 回填快照，避免下次轮询前还显示旧值。
+                if let Some(result) = self.call(state::set_language(language.tag()))
+                    && let Some(snapshot) = EngineSnapshot::from_status(&result)
+                {
+                    self.snapshot = snapshot;
+                }
+            }
+            Action::SetAutostart(enabled) => {
+                self.call(state::set_autostart(enabled));
+            }
+            Action::OpenSaveDialog => {
+                self.save_dialog_open = true;
+            }
+            Action::OpenFacDialog(kind) => {
+                self.fac_dialog = Some(kind);
+            }
+            Action::Quit => {
+                // 先告诉引擎退出（它停音频图），再关窗口；命令失败也照关。
+                self.call(state::quit());
+                context.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Action::Reconnect => {
+                self.try_connect();
             }
         }
-        self.presets = names;
     }
 }
 
@@ -332,8 +505,11 @@ impl eframe::App for VoxficereApp {
     /// 意图/事件消费、轮询、安排下一次重绘。需要 `&mut egui::Ui` 的绘制一律放在
     /// `ui()` 里。
     fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
-        // 每帧重设视觉：egui 的样式是全局状态，测试或别处可能改过它。
+        // 每帧重设视觉与字号：egui 的样式是全局状态，测试或别处可能改过它。
+        // egui 0.36 起浅/深两套样式分开存：只改深色那套（本应用强制深色）。
         context.set_visuals(visuals(self.tokens));
+        let dark = context.style_of(egui::Theme::Dark);
+        context.set_style_of(egui::Theme::Dark, fx_style((*dark).clone()));
         // 顺序有依赖：字体检查要赶在画之前；意图/事件要在轮询之前消费（它们决定
         // 这帧要不要立刻拉状态），最后再安排下一次重绘。
         self.check_fonts(context);
@@ -345,240 +521,475 @@ impl eframe::App for VoxficereApp {
         context.request_repaint_after(REPAINT_INTERVAL);
     }
 
-    /// 画整个窗口：顶栏（全局开关/连接状态/语言/错误）→ 左栏（预设）→ 中央
-    /// （效果/EQ）。所有回调都只发命令，绝不直接改 `snapshot`。
+    /// 画整个窗口（FxSound 布局），再画设置窗口与对话框；最后统一执行动作。
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::top("bar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(APP_NAME);
-                ui.separator();
-                // 开关先拷到局部变量：`checkbox` 要 `&mut`，而快照不能就地改；
-                // 只有 `changed()` 时才把新值发成命令（快照等轮询/返回值回填）。
-                let mut power = self.snapshot.power;
-                if ui
-                    .checkbox(&mut power, self.strings.processing.as_str())
-                    .changed()
-                {
-                    self.call(state::set_power(power));
-                }
-                ui.separator();
-                // 自启写的是用户级 ~/.config/autostart，不碰系统目录。
-                let mut autostart = self.snapshot.autostart;
-                if ui
-                    .checkbox(&mut autostart, self.strings.autostart.as_str())
-                    .changed()
-                {
-                    self.call(state::set_autostart(autostart));
-                }
-                ui.separator();
-                ui.label(if self.client.is_some() {
-                    self.strings.connected.as_str()
-                } else {
-                    self.strings.disconnected.as_str()
-                });
-                // 断开时给出唯一的重连入口；重连成功会顺带 `poll()` + 刷新预设。
-                if self.client.is_none() && ui.button(self.strings.reconnect.as_str()).clicked() {
-                    self.try_connect();
-                }
-                if let Some(device) = &self.snapshot.output_device {
-                    // 设备名不翻译（它是 PipeWire 里的标识），前缀才走 i18n。
-                    ui.separator();
-                    ui.label(format!("{}{device}", self.strings.output));
-                }
-                ui.separator();
-                // 语言选择：选项用各语言自己的名字（中文 / English），这样就算切错
-                // 语言也能认回来。`from_id_salt` 是 egui 0.36 的稳定 id 来源，同一
-                // 窗口内不能与其他控件重名。
-                let mut language = self.language;
-                egui::ComboBox::from_id_salt("language")
-                    .selected_text(language.tag())
-                    .show_ui(ui, |ui| {
-                        for (value, label) in
-                            [(Language::Chinese, "中文"), (Language::English, "English")]
-                        {
-                            ui.selectable_value(&mut language, value, label);
-                        }
-                    });
-                if language != self.language {
-                    self.set_language(language);
-                    // 同步给引擎：这样下次启动就还是这套语言。
-                    // 用返回值里的 status 回填快照，避免顶栏在下次轮询前还显示旧值。
-                    if let Some(result) = self.call(state::set_language(language.tag()))
-                        && let Some(snapshot) = EngineSnapshot::from_status(&result)
-                    {
-                        self.snapshot = snapshot;
+        let palette = theme::DARK;
+        let mut actions = Vec::new();
+        self.main_view(ui, &palette, &mut actions);
+        // 设置窗口（`egui::Window` 是浮动层，画在主内容之后才能盖在上面）。
+        if self.settings_open {
+            let events = settings::show(
+                ui.ctx(),
+                &mut self.settings_open,
+                &mut self.settings_tab,
+                &self.snapshot,
+                self.language,
+                self.client.is_some(),
+                env!("CARGO_PKG_VERSION"),
+                self.strings,
+                &palette,
+            );
+            for event in events {
+                match event {
+                    settings::SettingsEvent::SelectDevice(name) => {
+                        actions.push(Action::SelectDevice(name));
+                    }
+                    settings::SettingsEvent::Language(language) => {
+                        actions.push(Action::SetLanguage(language));
+                    }
+                    settings::SettingsEvent::Autostart(enabled) => {
+                        actions.push(Action::SetAutostart(enabled));
                     }
                 }
-                if let Some(error) = &self.error {
-                    // 所有命令失败都汇总到这里；红字而不是弹窗，避免打断连续操作。
-                    ui.separator();
-                    ui.colored_label(egui::Color32::from_rgb(230, 120, 100), error);
+            }
+        }
+        self.dialogs(ui.ctx(), &palette);
+        // 统一执行（绘制借用了 self 的字段，执行要 &mut self，必须分开）。
+        let context = ui.ctx().clone();
+        for action in actions {
+            self.handle(action, &context);
+        }
+    }
+}
+
+/// 主视图（顶行 + 双下拉框 + 控制区）。只收集动作，不执行。
+impl VoxficereApp {
+    fn main_view(&mut self, ui: &mut egui::Ui, palette: &Palette, actions: &mut Vec<Action>) {
+        let full = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(full, 0.0, palette.window_bg);
+        // 内容区固定 1040 宽，窗口更宽时水平居中。
+        let origin_x = full.left() + (full.width() - CONTENT_WIDTH).max(0.0) / 2.0;
+        let origin_y = full.top() + 12.0;
+
+        self.top_row(ui, origin_x, origin_y, palette, actions);
+        self.combos(ui, origin_x, origin_y, palette, actions);
+
+        // 控制区：左面板 + EQ 面板（坐标对齐 FxProView 无频谱形态）。
+        let enabled = self.snapshot.power;
+        let snapshot = self.snapshot.clone();
+        let controls_rect = egui::Rect::from_min_size(
+            egui::pos2(origin_x + CONTENT_LEFT, origin_y + CONTROLS_Y),
+            egui::vec2(controls::PANEL_WIDTH, controls::PANEL_HEIGHT),
+        );
+        let mut controls_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(controls_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        for event in controls::show(
+            &mut controls_ui,
+            &snapshot,
+            self.effects_shown,
+            enabled,
+            self.strings,
+            palette,
+        ) {
+            match event {
+                controls::ControlsEvent::Effect(effect, value) => {
+                    actions.push(Action::SetEffect(effect, value));
                 }
-            });
+                controls::ControlsEvent::MasterGain(db) => {
+                    actions.push(Action::SetMasterGain(db));
+                }
+                controls::ControlsEvent::Leveling(db) => {
+                    actions.push(Action::SetLeveling(db));
+                }
+                controls::ControlsEvent::Balance(db) => {
+                    actions.push(Action::SetBalance(db));
+                }
+                controls::ControlsEvent::NumBands(count) => {
+                    actions.push(Action::SetNumBands(count));
+                }
+                controls::ControlsEvent::RestoreDefaults => {
+                    actions.push(Action::RestoreEqDefaults);
+                }
+                controls::ControlsEvent::Flip => actions.push(Action::FlipControls),
+            }
+        }
+
+        let eq_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                origin_x + CONTENT_LEFT + controls::PANEL_WIDTH + PANEL_GAP,
+                origin_y + CONTROLS_Y,
+            ),
+            egui::vec2(equalizer::PANEL_WIDTH, equalizer::PANEL_HEIGHT),
+        );
+        let mut eq_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(eq_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        for event in equalizer::show(&mut eq_ui, &snapshot, enabled, self.strings, palette) {
+            let equalizer::EqEvent::Band {
+                index,
+                frequency_hz,
+                gain_db,
+            } = event;
+            actions.push(Action::SetEqBand(index, frequency_hz, gain_db));
+        }
+    }
+
+    /// 顶行：品牌 + 状态/错误 + 电源 + 菜单。
+    fn top_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        origin_x: f32,
+        origin_y: f32,
+        palette: &Palette,
+        actions: &mut Vec<Action>,
+    ) {
+        let row = egui::Rect::from_min_size(
+            egui::pos2(origin_x + CONTENT_LEFT, origin_y),
+            egui::vec2(CONTENT_WIDTH - CONTENT_LEFT * 2.0, 28.0),
+        );
+        let mut row_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(row)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        // 品牌：竖条标志 + 名称（对齐 FxSound 的 white bars + 标题）。
+        let (bars_rect, _) =
+            row_ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+        theme::paint_bars(row_ui.painter(), bars_rect, palette.text_bright);
+        row_ui.label(
+            egui::RichText::new(APP_NAME)
+                .size(16.0)
+                .color(palette.text_bright),
+        );
+
+        // 右侧：从右往左排（菜单在最右，电源其次，状态文字再左）。
+        row_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let menu = widgets::icon_button(
+                ui,
+                "menu_button",
+                22.0,
+                &self.strings.menu,
+                |painter, rect, color| {
+                    theme::paint_menu(painter, rect, color);
+                },
+            );
+            // 汉堡菜单（FxSound 主菜单的复刻：预设操作 + 设置 + 退出）。
+            // `Popup::menu` 自带「点按钮开合」语义，不需要手动 toggle。
+            egui::Popup::menu(&menu)
+                .id(ui.id().with("main_menu"))
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                .frame(
+                    egui::Frame::default()
+                        .fill(palette.panel_bg)
+                        .stroke(egui::Stroke::new(1.0, palette.panel_border))
+                        .corner_radius(4.0)
+                        .inner_margin(egui::Margin::symmetric(4, 4)),
+                )
+                .show(|ui| {
+                    ui.set_min_width(180.0);
+                    let strings = self.strings;
+                    if widgets::combo_row(ui, &strings.menu_save_preset, false, palette).clicked() {
+                        actions.push(Action::OpenSaveDialog);
+                    }
+                    if widgets::combo_row(ui, &strings.menu_import_fac, false, palette).clicked() {
+                        actions.push(Action::OpenFacDialog(FacDialog::Import));
+                    }
+                    if widgets::combo_row(ui, &strings.menu_export_fac, false, palette).clicked() {
+                        actions.push(Action::OpenFacDialog(FacDialog::Export));
+                    }
+                    ui.separator();
+                    if widgets::combo_row(ui, &strings.menu_settings, false, palette).clicked() {
+                        actions.push(Action::OpenSettings);
+                    }
+                    if widgets::combo_row(ui, &strings.menu_quit, false, palette).clicked() {
+                        actions.push(Action::Quit);
+                    }
+                });
+
+            ui.add_space(8.0);
+            // 电源按钮（总开关；FxSound 的电源在标题栏右侧）。
+            if widgets::power_button(
+                ui,
+                &self.strings.processing,
+                self.snapshot.power,
+                true,
+                palette,
+            )
+            .on_hover_text(&self.strings.processing)
+            .clicked()
+            {
+                actions.push(Action::TogglePower);
+            }
+            ui.add_space(10.0);
+            // 状态/错误：有错误显示错误；未连接给重连入口；正常则静默（对齐上游
+            // 顶栏的克制——它没有常驻状态文字）。
+            if let Some(error) = &self.error {
+                ui.label(egui::RichText::new(error).color(palette.error).size(11.0));
+                ui.add_space(6.0);
+            }
+            if self.client.is_none() {
+                ui.label(
+                    egui::RichText::new(&self.strings.disconnected)
+                        .color(palette.text_disabled)
+                        .size(11.0),
+                );
+                if ui.button(&self.strings.reconnect).clicked() {
+                    actions.push(Action::Reconnect);
+                }
+            }
         });
+    }
 
-        egui::Panel::left("presets")
-            .resizable(true)
-            .default_size(220.0)
-            .show(ui, |ui| {
-                ui.heading(self.strings.presets.as_str());
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .max_height(260.0)
-                    .show(ui, |ui| {
-                        // clone 一份再遍历：下面要 `&mut self` 调 `call()`，不能同时
-                        // 借用 `self.presets`。
-                        let names = self.presets.clone();
-                        for name in names {
-                            if ui.selectable_label(false, &name).clicked() {
-                                self.call(state::load_preset(&name));
-                                // 预设会一次性改很多参数，立刻拉一次状态，界面不用
-                                // 等 2 s 的兜底轮询。
-                                self.poll();
-                            }
+    /// 双下拉框行：预设（左）+ 输出设备（右）。
+    fn combos(
+        &mut self,
+        ui: &mut egui::Ui,
+        origin_x: f32,
+        origin_y: f32,
+        palette: &Palette,
+        actions: &mut Vec<Action>,
+    ) {
+        // 预设下拉（用户预设/内置预设分组，对齐 `FxComboBox` 的预设分组）。
+        let preset_rect = egui::Rect::from_min_size(
+            egui::pos2(origin_x + CONTENT_LEFT, origin_y + COMBO_Y),
+            egui::vec2(COMBO_WIDTH, COMBO_HEIGHT),
+        );
+        let mut preset_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(preset_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let selected_preset = self
+            .current_preset
+            .clone()
+            .unwrap_or_else(|| self.strings.preset_placeholder.clone());
+        let presets_user = self.presets_user.clone();
+        let presets_builtin = self.presets_builtin.clone();
+        widgets::combo_box(
+            &mut preset_ui,
+            "preset_combo",
+            &self.strings.presets,
+            egui::vec2(COMBO_WIDTH, COMBO_HEIGHT),
+            &selected_preset,
+            true,
+            palette,
+            |ui| {
+                if !presets_user.is_empty() {
+                    widgets::combo_header(ui, &self.strings.user_presets, palette);
+                    for name in &presets_user {
+                        let selected = self.current_preset.as_deref() == Some(name.as_str());
+                        if widgets::combo_row(ui, name, selected, palette).clicked() {
+                            actions.push(Action::LoadPreset(name.clone()));
                         }
-                    });
-                ui.add_space(8.0);
-                ui.text_edit_singleline(&mut self.preset_name);
-                ui.horizontal(|ui| {
-                    // 保存写用户预设目录（`$XDG_DATA_HOME/voxficere/presets`）；
-                    // 成功后列表要刷新，新预设才会出现。
-                    if ui.button(self.strings.save.as_str()).clicked() {
-                        self.call(state::save_preset(&self.preset_name));
-                        self.refresh_presets();
                     }
-                    if ui.button(self.strings.refresh.as_str()).clicked() {
-                        self.refresh_presets();
+                }
+                if !presets_builtin.is_empty() {
+                    widgets::combo_header(ui, &self.strings.builtin_presets, palette);
+                    for name in &presets_builtin {
+                        let selected = self.current_preset.as_deref() == Some(name.as_str());
+                        if widgets::combo_row(ui, name, selected, palette).clicked() {
+                            actions.push(Action::LoadPreset(name.clone()));
+                        }
                     }
-                });
-            });
+                }
+            },
+        );
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading(self.strings.effects.as_str());
-            // 值从快照读、变更只发命令；快照随后由 `state.changed` 触发的轮询纠正。
-            for effect in Effect::ALL {
-                let mut value = self.snapshot.effects[effect.index()];
-                let label = self.strings.effect(effect);
-                if ui
-                    .add(egui::Slider::new(&mut value, 0.0..=10.0).text(label))
-                    .changed()
+        // 设备下拉。
+        let device_rect = egui::Rect::from_min_size(
+            egui::pos2(origin_x + RIGHT_COLUMN_X, origin_y + COMBO_Y),
+            egui::vec2(COMBO_WIDTH, COMBO_HEIGHT),
+        );
+        let mut device_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(device_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let selected_device = settings::device_display(&self.snapshot, self.strings);
+        let snapshot = self.snapshot.clone();
+        widgets::combo_box(
+            &mut device_ui,
+            "device_combo",
+            &self.strings.settings_output_device,
+            egui::vec2(COMBO_WIDTH, COMBO_HEIGHT),
+            &selected_device,
+            true,
+            palette,
+            |ui| {
+                if snapshot.devices.is_empty() {
+                    widgets::combo_header(ui, &self.strings.no_devices, palette);
+                }
+                let default_selected = snapshot.output_device.is_none();
+                if widgets::combo_row(ui, &self.strings.default_device, default_selected, palette)
+                    .clicked()
                 {
-                    self.call(state::set_effect(effect, value));
+                    actions.push(Action::SelectDevice(None));
                 }
-            }
-
-            ui.add_space(8.0);
-            ui.separator();
-            ui.heading(self.strings.output_section.as_str());
-            // 增益/声像/响度均衡都只改参数、不重建音频图，命令很轻。
-            let mut gain = self.snapshot.master_gain_db;
-            if ui
-                .add(
-                    egui::Slider::new(&mut gain, -20.0..=20.0)
-                        .text(self.strings.master_gain.as_str()),
-                )
-                .changed()
-            {
-                self.call(state::set_master_gain(gain));
-            }
-            let mut balance = self.snapshot.balance_db;
-            if ui
-                .add(
-                    egui::Slider::new(&mut balance, -20.0..=20.0)
-                        .text(self.strings.balance.as_str()),
-                )
-                .changed()
-            {
-                self.call(state::set_balance(balance));
-            }
-            let mut leveling = self.snapshot.volume_leveling_db;
-            if ui
-                .add(
-                    egui::Slider::new(&mut leveling, 0.0..=4.0)
-                        .text(self.strings.leveling.as_str()),
-                )
-                .changed()
-            {
-                self.call(state::set_leveling(leveling));
-            }
-
-            ui.add_space(8.0);
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.heading(self.strings.equalizer.as_str());
-                let mut on = self.snapshot.eq_on;
-                if ui.checkbox(&mut on, self.strings.enable.as_str()).changed() {
-                    self.call(state::set_eq_on(on));
+                for device in &snapshot.devices {
+                    let text = if device.is_default {
+                        format!(
+                            "{} ({})",
+                            settings::label_of(device),
+                            self.strings.default_device
+                        )
+                    } else {
+                        settings::label_of(device)
+                    };
+                    let selected = snapshot.output_device.as_deref() == Some(device.name.as_str());
+                    if widgets::combo_row(ui, &text, selected, palette).clicked() {
+                        actions.push(Action::SelectDevice(Some(device.name.clone())));
+                    }
                 }
-            });
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                // 同样 clone：循环体里要发命令。`index` 就是波段下标，服务端按它
-                // 定位 EQ band。
-                let bands = self.snapshot.bands.clone();
-                for (index, (frequency, gain)) in bands.iter().enumerate() {
-                    let mut gain = *gain;
-                    let mut frequency = *frequency;
+            },
+        );
+    }
+
+    /// 「保存预设」与「导入/导出 .fac」两个模态对话框。
+    fn dialogs(&mut self, ctx: &egui::Context, palette: &Palette) {
+        if self.save_dialog_open {
+            let mut open = self.save_dialog_open;
+            let mut confirm = false;
+            let mut close = false;
+            egui::Window::new(&self.strings.menu_save_preset)
+                .open(&mut open)
+                .resizable(false)
+                .collapsible(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        // 频率只影响显示与提交值；真正发命令要等下面增益滑块的
-                        // `changed()`——两者共用一条 `dsp.set_eq_band`。
-                        ui.label(format!("{} Hz", trim_float(frequency)));
-                        ui.add(
-                            egui::DragValue::new(&mut frequency)
-                                .speed(1.0)
-                                .range(20.0..=20_000.0),
-                        );
-                        if ui
-                            .add(egui::Slider::new(&mut gain, -12.0..=12.0).text("dB"))
-                            .changed()
-                        {
-                            self.call(state::set_eq_band(index, frequency, gain));
+                        ui.label(&self.strings.presets);
+                        ui.text_edit_singleline(&mut self.preset_name);
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(&self.strings.dialog_ok).clicked() {
+                            confirm = true;
+                        }
+                        if ui.button(&self.strings.dialog_cancel).clicked() {
+                            close = true;
                         }
                     });
+                });
+            if confirm {
+                if self.call(state::save_preset(&self.preset_name)).is_some() {
+                    self.current_preset = Some(self.preset_name.clone());
+                    self.refresh_presets();
                 }
-            });
-        });
+                close = true;
+            }
+            if close {
+                open = false;
+            }
+            self.save_dialog_open = open;
+        }
+
+        if let Some(kind) = self.fac_dialog {
+            let mut open = true;
+            let mut confirm = false;
+            let mut close = false;
+            let title = match kind {
+                FacDialog::Import => &self.strings.menu_import_fac,
+                FacDialog::Export => &self.strings.menu_export_fac,
+            };
+            egui::Window::new(title)
+                .open(&mut open)
+                .resizable(false)
+                .collapsible(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(&self.strings.dialog_path);
+                        ui.add_sized(
+                            egui::vec2(320.0, 20.0),
+                            egui::TextEdit::singleline(&mut self.fac_path)
+                                .hint_text("/path/to/preset.fac"),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new("*.fac")
+                            .size(10.0)
+                            .color(palette.text_disabled),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(&self.strings.dialog_ok).clicked() {
+                            confirm = true;
+                        }
+                        if ui.button(&self.strings.dialog_cancel).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            if confirm {
+                let path = self.fac_path.trim().to_owned();
+                if !path.is_empty() {
+                    let result = match kind {
+                        FacDialog::Import => self.call(state::import_fac(&path)),
+                        FacDialog::Export => self.call(state::export_fac(&path)),
+                    };
+                    if result.is_some() && kind == FacDialog::Import {
+                        // 导入会落地并加载一个预设：刷新列表与快照。
+                        self.poll();
+                        self.refresh_presets();
+                    }
+                }
+                close = true;
+            }
+            if close {
+                open = false;
+            }
+            self.fac_dialog = if open { Some(kind) } else { None };
+        }
     }
 }
 
-/// 只影响显示：整数附近（±0.05）省略小数，其余保留 1 位。
-///
-/// EQ 频率是连续值，显示成「1000.0 Hz」这种噪声没必要；这个函数只用于标签，
-/// 不改变实际提交的频率。
-fn trim_float(value: f32) -> String {
-    if (value - value.round()).abs() < 0.05 {
-        format!("{:.0}", value)
-    } else {
-        format!("{value:.1}")
-    }
+/// FxSound 风格的字号层级（覆盖 egui 默认的 `TextStyle`）。
+fn fx_style(mut style: egui::Style) -> egui::Style {
+    use egui::TextStyle::*;
+    style
+        .text_styles
+        .insert(Body, egui::FontId::proportional(13.0));
+    style
+        .text_styles
+        .insert(Button, egui::FontId::proportional(13.0));
+    style
+        .text_styles
+        .insert(Small, egui::FontId::proportional(10.0));
+    style
+        .text_styles
+        .insert(Heading, egui::FontId::proportional(18.0));
+    style
+        .text_styles
+        .insert(Monospace, egui::FontId::monospace(12.0));
+    style
 }
 
-/// 把主题令牌套到 egui 的 `Visuals` 上。
+/// 把主题令牌套到 egui 的 `Visuals` 上（FxSound 暗色皮肤）。
 ///
 /// 只覆盖用得到的几项，其余保持 `Visuals::dark()` 的默认值——这样交互态（禁用、
 /// 悬停边框、滚动条等）都还有 egui 调好的对比度，不必逐个重画。
 fn visuals(tokens: Tokens) -> egui::Visuals {
+    let palette = theme::DARK;
+    let _ = tokens; // 调色板以 theme::DARK 为准；Tokens 留给 lib.rs 的公开 API。
     let mut visuals = egui::Visuals::dark();
     // 背景类。
-    visuals.panel_fill = color(tokens.background);
-    visuals.window_fill = color(tokens.surface);
-    visuals.extreme_bg_color = color(tokens.surface);
+    visuals.panel_fill = palette.window_bg;
+    visuals.window_fill = palette.window_bg;
+    visuals.extreme_bg_color = palette.panel_bg;
+    visuals.faint_bg_color = palette.panel_bg;
     // 文字。
-    visuals.override_text_color = Some(color(tokens.foreground));
-    // 激活/悬停/选中统一用强调色。
-    visuals.widgets.active.bg_fill = color(tokens.accent);
-    visuals.widgets.hovered.bg_fill = color(tokens.accent);
-    visuals.selection.bg_fill = color(tokens.accent);
+    visuals.override_text_color = Some(palette.text);
+    // 激活/悬停/选中统一用玫红。
+    visuals.widgets.active.bg_fill = palette.accent_down;
+    visuals.widgets.hovered.bg_fill = palette.accent;
+    visuals.selection.bg_fill = palette.accent;
+    visuals.hyperlink_color = palette.accent_hover;
+    visuals.error_fg_color = palette.error;
     visuals
-}
-
-/// 令牌（0..=1 的 sRGB）→ `Color32`。
-///
-/// `clamp` 是兜底：正常值由 `Tokens` 的单测保证在区间内，越界只会被静默截断
-/// （颜色不对但不崩），这里显式夹一下让意图更清楚。
-fn color(rgb: [f32; 3]) -> egui::Color32 {
-    egui::Color32::from_rgb(
-        (rgb[0].clamp(0.0, 1.0) * 255.0) as u8,
-        (rgb[1].clamp(0.0, 1.0) * 255.0) as u8,
-        (rgb[2].clamp(0.0, 1.0) * 255.0) as u8,
-    )
 }

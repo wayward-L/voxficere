@@ -14,6 +14,20 @@
 use serde_json::{Value, json};
 use voxficere_model::Effect;
 
+/// 一台可选输出设备（`devices[]` 数组的一项）。
+///
+/// `description` 是 PipeWire 给的显示名（给人看的），`name` 才是 `device.select`
+/// 要的标识；`is_default` 用来在列表里标注「系统默认」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// 设备标识（`device.select` 的参数）。
+    pub name: String,
+    /// 显示名；可能为空串，界面此时回落显示 `name`。
+    pub description: String,
+    /// 是否为系统默认输出。
+    pub is_default: bool,
+}
+
 /// 引擎状态快照（`app.status` 的子集，够画一屏）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineSnapshot {
@@ -31,8 +45,12 @@ pub struct EngineSnapshot {
     pub eq_on: bool,
     /// 各段（频率, 增益 dB）。
     pub bands: Vec<(f32, f32)>,
+    /// EQ 段数（5/10/15/20/31 之一；与 `bands.len()` 一致，单列出来省得数）。
+    pub num_bands: usize,
     /// 当前输出设备（`None` = 跟随系统默认）。
     pub output_device: Option<String>,
+    /// 可选输出设备列表（`devices.devices`）；空 = 引擎还没扫到或字段缺失。
+    pub devices: Vec<DeviceInfo>,
     /// 引擎记住的界面语言标签（`None` = 跟随系统）。
     pub ui_language: Option<String>,
     /// 是否已设置开机自启（以自启文件存在为准）。
@@ -55,7 +73,9 @@ impl Default for EngineSnapshot {
             volume_leveling_db: 0.0,
             eq_on: true,
             bands: Vec::new(),
+            num_bands: 0,
             output_device: None,
+            devices: Vec::new(),
             ui_language: None,
             autostart: false,
             revision: 0,
@@ -112,6 +132,37 @@ impl EngineSnapshot {
                     let frequency = number(band.get("frequency_hz"))?;
                     let gain = number(band.get("gain_db"))?;
                     Some((frequency, gain))
+                })
+                .collect();
+        }
+        // `num_bands` 信任引擎给的字面值；缺失时用 `bands` 长度兜底（两者本应一致）。
+        snapshot.num_bands = object
+            .get("num_bands")
+            .and_then(Value::as_u64)
+            .map(|count| count as usize)
+            .unwrap_or(snapshot.bands.len());
+        // 设备列表在 `devices` 子对象里（与 `device.list` 同形）；坏项跳过，不整列丢。
+        if let Some(devices) = object
+            .get("devices")
+            .and_then(|devices| devices.get("devices"))
+            .and_then(Value::as_array)
+        {
+            snapshot.devices = devices
+                .iter()
+                .filter_map(|device| {
+                    let name = device.get("name").and_then(Value::as_str)?;
+                    Some(DeviceInfo {
+                        name: name.to_owned(),
+                        description: device
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                        is_default: device
+                            .get("is_default")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    })
                 })
                 .collect();
         }
@@ -249,6 +300,37 @@ pub fn status() -> Command {
     Command::new("app.status", Value::Null)
 }
 
+/// 选择输出设备；`None` = 跟随系统默认（引擎把 `name: null` 翻译成清除选择）。
+///
+/// 返回 `{selected, revision}`，不含完整快照，界面靠轮询纠正下拉框显示。
+pub fn select_device(name: Option<&str>) -> Command {
+    Command::new("device.select", json!({ "name": name }))
+}
+
+/// 切换 EQ 段数（只接受 5/10/15/20/31，引擎按白名单校验）。
+///
+/// 段数变化会重建 `bands`（新增段按默认频率、0 dB 补齐），界面发完立刻 `poll()`。
+pub fn set_num_bands(count: usize) -> Command {
+    Command::new("dsp.set_num_bands", json!({ "count": count }))
+}
+
+/// 从 `.fac` 文件导入预设（FxSound 兼容格式）。
+///
+/// 导入会落地成一个用户预设并加载它，界面随后要 `poll()` + `refresh_presets()`。
+pub fn import_fac(path: &str) -> Command {
+    Command::new("preset.import_fac", json!({ "path": path }))
+}
+
+/// 把当前设置导出成 `.fac` 文件；预设名取自文件名主干。
+pub fn export_fac(path: &str) -> Command {
+    Command::new("preset.export_fac", json!({ "path": path }))
+}
+
+/// 退出整个应用（引擎收到后停音频图并退出，窗口随 socket 断开而关）。
+pub fn quit() -> Command {
+    Command::new("app.quit", Value::Null)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -265,10 +347,20 @@ mod tests {
             "volume_leveling_db": 2.0,
             "eq_on": true,
             "output_device": "null-sink",
+            "num_bands": 10,
             "effects": { "fidelity": 5.0, "ambience": 2.0, "bass": 6.0 },
             "bands": [{ "frequency_hz": 62.5, "gain_db": 3.0 }],
             "autostart": true,
             "ui_language": "zh_CN",
+            "devices": {
+                "devices": [
+                    { "name": "alsa_output.a", "description": " speakers ", "is_default": true },
+                    { "name": "alsa_output.b" },
+                    { "description": "缺 name 的坏项" }
+                ],
+                "selected": "null-sink",
+                "device_count": 2
+            },
         });
         let snapshot = EngineSnapshot::from_status(&result).expect("能解析");
         assert!(!snapshot.power);
@@ -281,8 +373,24 @@ mod tests {
         assert_eq!(snapshot.effects[Effect::Bass.index()], 6.0);
         assert_eq!(snapshot.effects[Effect::Surround.index()], 0.0);
         assert_eq!(snapshot.bands, vec![(62.5, 3.0)]);
+        assert_eq!(snapshot.num_bands, 10);
         assert!(snapshot.autostart);
         assert_eq!(snapshot.ui_language.as_deref(), Some("zh_CN"));
+        assert_eq!(
+            snapshot.devices,
+            vec![
+                DeviceInfo {
+                    name: "alsa_output.a".to_owned(),
+                    description: " speakers ".to_owned(),
+                    is_default: true,
+                },
+                DeviceInfo {
+                    name: "alsa_output.b".to_owned(),
+                    description: String::new(),
+                    is_default: false,
+                },
+            ]
+        );
     }
 
     #[test]
@@ -291,6 +399,8 @@ mod tests {
         assert!(snapshot.power);
         assert_eq!(snapshot.master_gain_db, 0.0);
         assert!(snapshot.bands.is_empty());
+        assert_eq!(snapshot.num_bands, 0);
+        assert!(snapshot.devices.is_empty());
         assert!(!snapshot.autostart, "未知字段时自启按关闭处理");
         assert!(EngineSnapshot::from_status(&json!(null)).is_none());
     }
@@ -317,5 +427,22 @@ mod tests {
         assert_eq!(load_preset("night").params, json!({ "name": "night" }));
         assert_eq!(list_presets().id, "preset.list");
         assert_eq!(status().id, "app.status");
+        assert_eq!(select_device(None).id, "device.select");
+        assert_eq!(select_device(None).params, json!({ "name": null }));
+        assert_eq!(
+            select_device(Some("alsa_output.a")).params,
+            json!({ "name": "alsa_output.a" })
+        );
+        assert_eq!(set_num_bands(10).id, "dsp.set_num_bands");
+        assert_eq!(set_num_bands(31).params, json!({ "count": 31 }));
+        assert_eq!(
+            import_fac("/tmp/a.fac").params,
+            json!({ "path": "/tmp/a.fac" })
+        );
+        assert_eq!(
+            export_fac("/tmp/a.fac").params,
+            json!({ "path": "/tmp/a.fac" })
+        );
+        assert_eq!(quit().id, "app.quit");
     }
 }

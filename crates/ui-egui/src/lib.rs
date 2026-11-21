@@ -25,9 +25,14 @@
 use eframe::egui;
 
 pub mod app;
+pub mod controls;
+pub mod equalizer;
 pub mod fonts;
 pub mod i18n;
+pub mod settings;
 pub mod state;
+pub mod theme;
+pub mod widgets;
 
 pub use app::{Intent, VoxficereApp};
 pub use i18n::{Language, Strings};
@@ -55,13 +60,15 @@ pub struct Tokens {
 }
 
 impl Tokens {
-    /// 默认深色主题（`Default` 也指向它）。
+    /// 默认深色主题（`Default` 也指向它），对齐 FxSound 的暗色皮肤：
+    /// 窗口底 `#181818`、面板底 `#0f0f0f`、常规文字 `#b1b1b1`、玫红强调 `#e33250`。
+    /// 更细的配色（悬停/按下/曲线等）在 `theme.rs` 的调色板里。
     pub const DARK: Self = Self {
-        background: [0.07, 0.08, 0.09],
-        foreground: [0.92, 0.93, 0.94],
-        muted: [0.55, 0.57, 0.60],
-        accent: [0.16, 0.66, 0.82],
-        surface: [0.12, 0.13, 0.15],
+        background: [0.094, 0.094, 0.094],
+        foreground: [0.694, 0.694, 0.694],
+        muted: [0.416, 0.416, 0.416],
+        accent: [0.890, 0.196, 0.314],
+        surface: [0.059, 0.059, 0.059],
     };
 
     /// 默认浅色主题。
@@ -108,11 +115,11 @@ pub fn run() -> eframe::Result {
 /// 函数体注释）。
 pub fn run_with_intents(intents: Option<std::sync::mpsc::Receiver<Intent>>) -> eframe::Result {
     let options = eframe::NativeOptions {
-        // 默认 980×660、最小 720×480：最小尺寸保证顶栏 + 左侧预设栏 + 中央滑块
-        // 在窄窗口下仍可操作（再小就只能横向滚动/截断）。
+        // 默认 1040×400：对齐 FxSound 的「频谱隐藏」布局（FxProView 1040 宽、
+        // 无频谱时控制区从 y=88 起、高 257）。窗口可以更宽更高，内容保持居中。
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([980.0, 660.0])
-            .with_min_inner_size([720.0, 480.0])
+            .with_inner_size([1040.0, 400.0])
+            .with_min_inner_size([1040.0, 380.0])
             .with_title(APP_NAME),
         ..Default::default()
     };
