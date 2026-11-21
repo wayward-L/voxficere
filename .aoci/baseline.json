@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T12:22:11Z",
-  "updated_at": "2026-11-21T10:19:17Z",
+  "updated_at": "2026-11-21T13:29:34Z",
   "files": {
     ".cargo-home/registry/src/mirrors.ustc.edu.cn-38d0e5eb5da2abae/accesskit_windows-0.32.1/src/tests/mod.rs": {
       "role": "observe",
@@ -11500,9 +11500,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "51da25e36ecb96cddcc0044130950089928c156869fba868a7e9db1676f16f4e",
-      "size": 243118,
-      "normalized_sha256": "51da25e36ecb96cddcc0044130950089928c156869fba868a7e9db1676f16f4e"
+      "sha256": "b9a0118e4003174b9c23f4bcf3d555785785b2b60f19fe421f71e9dc3bde41d6",
+      "size": 246323,
+      "normalized_sha256": "b9a0118e4003174b9c23f4bcf3d555785785b2b60f19fe421f71e9dc3bde41d6"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -11626,15 +11626,15 @@
     },
     "assets/strings/en_US.toml": {
       "role": "index",
-      "sha256": "b1d0789b19b771cf875e5c249b285934f2846ec8126055b35e1cb8ddd508166f",
-      "size": 815,
-      "normalized_sha256": "b1d0789b19b771cf875e5c249b285934f2846ec8126055b35e1cb8ddd508166f"
+      "sha256": "735732ca2b08fc9f79b65efffc4b49063a8812994746d4dc55167f4bcfb7802e",
+      "size": 1762,
+      "normalized_sha256": "735732ca2b08fc9f79b65efffc4b49063a8812994746d4dc55167f4bcfb7802e"
     },
     "assets/strings/zh_CN.toml": {
       "role": "index",
-      "sha256": "6b4dbe148692316fa0910d942d5d4ea6565b508c221354b58f0e73373e7a02b4",
-      "size": 808,
-      "normalized_sha256": "6b4dbe148692316fa0910d942d5d4ea6565b508c221354b58f0e73373e7a02b4"
+      "sha256": "604f6b7ad0f8c433f409e3e2d58dab4ac82f161dd4e53affaa4efa45633757e9",
+      "size": 1763,
+      "normalized_sha256": "604f6b7ad0f8c433f409e3e2d58dab4ac82f161dd4e53affaa4efa45633757e9"
     },
     "crates/audio-io/Cargo.toml": {
       "role": "index",
@@ -11878,9 +11878,21 @@
     },
     "crates/ui-egui/src/app.rs": {
       "role": "index",
-      "sha256": "66d4417ff9d49f8973b8ff5f9d61effc3a6477a04d56be866432f1c44db07a78",
-      "size": 25701,
-      "normalized_sha256": "66d4417ff9d49f8973b8ff5f9d61effc3a6477a04d56be866432f1c44db07a78"
+      "sha256": "ecb8084187575f48aa2a9a6514d9affac62016120c357f4d0d2d714fe78a49b9",
+      "size": 41604,
+      "normalized_sha256": "ecb8084187575f48aa2a9a6514d9affac62016120c357f4d0d2d714fe78a49b9"
+    },
+    "crates/ui-egui/src/controls.rs": {
+      "role": "index",
+      "sha256": "55b77989ac314df264cb7282b40fc19f6edb4d3cf829dfc349e9248b88045aeb",
+      "size": 12788,
+      "normalized_sha256": "55b77989ac314df264cb7282b40fc19f6edb4d3cf829dfc349e9248b88045aeb"
+    },
+    "crates/ui-egui/src/equalizer.rs": {
+      "role": "index",
+      "sha256": "55dd7e7b94ffd175a03d217e47d6ff70b41a21ba50101e959d7152c47d32720b",
+      "size": 14563,
+      "normalized_sha256": "55dd7e7b94ffd175a03d217e47d6ff70b41a21ba50101e959d7152c47d32720b"
     },
     "crates/ui-egui/src/fonts.rs": {
       "role": "index",
@@ -11890,27 +11902,45 @@
     },
     "crates/ui-egui/src/i18n.rs": {
       "role": "index",
-      "sha256": "a842ebef6ad0dd4cf706cf63eec1da18ab3ac034411248058aee24060c965008",
-      "size": 10675,
-      "normalized_sha256": "a842ebef6ad0dd4cf706cf63eec1da18ab3ac034411248058aee24060c965008"
+      "sha256": "cd20c2dd1d3e563c0391cedb312a0fe538754b78ae81cfbeff24257b0d3c8d83",
+      "size": 14591,
+      "normalized_sha256": "cd20c2dd1d3e563c0391cedb312a0fe538754b78ae81cfbeff24257b0d3c8d83"
     },
     "crates/ui-egui/src/lib.rs": {
       "role": "index",
-      "sha256": "04f5379d9c4b439f6cebcf6dfcd5a11c3f64e98c99fe45c4e5933ca27658d7fc",
-      "size": 6214,
-      "normalized_sha256": "04f5379d9c4b439f6cebcf6dfcd5a11c3f64e98c99fe45c4e5933ca27658d7fc"
+      "sha256": "686baf8e56d0cc119f56589af40edbdababa0bf3b8f87dea92ad66b609f51e4c",
+      "size": 6559,
+      "normalized_sha256": "686baf8e56d0cc119f56589af40edbdababa0bf3b8f87dea92ad66b609f51e4c"
+    },
+    "crates/ui-egui/src/settings.rs": {
+      "role": "index",
+      "sha256": "59785c712352ba530d32e664db6689f229d1c42e9277b6c620d8317bbf468ffc",
+      "size": 9591,
+      "normalized_sha256": "59785c712352ba530d32e664db6689f229d1c42e9277b6c620d8317bbf468ffc"
     },
     "crates/ui-egui/src/state.rs": {
       "role": "index",
-      "sha256": "1d508231ce23274879b7ad315c906a32ae01a03466c74fd8ee80560dbe6c54d3",
-      "size": 12755,
-      "normalized_sha256": "1d508231ce23274879b7ad315c906a32ae01a03466c74fd8ee80560dbe6c54d3"
+      "sha256": "578d35e824df92279ea471940a7f5874ac6e531519d391b7f7d9bd2c21c5359d",
+      "size": 17950,
+      "normalized_sha256": "578d35e824df92279ea471940a7f5874ac6e531519d391b7f7d9bd2c21c5359d"
+    },
+    "crates/ui-egui/src/theme.rs": {
+      "role": "index",
+      "sha256": "a11db142b7ab6ed86569246c1c9df6908ba67ccd26e02edfd2ae7a7db98f984d",
+      "size": 9603,
+      "normalized_sha256": "a11db142b7ab6ed86569246c1c9df6908ba67ccd26e02edfd2ae7a7db98f984d"
+    },
+    "crates/ui-egui/src/widgets.rs": {
+      "role": "index",
+      "sha256": "803839cac8da377d10ae73992420123b88a0cec682117d6cbc8de98b7aa92361",
+      "size": 17282,
+      "normalized_sha256": "803839cac8da377d10ae73992420123b88a0cec682117d6cbc8de98b7aa92361"
     },
     "crates/ui-egui/tests/layout.rs": {
       "role": "observe",
-      "sha256": "96e939608e64dfb4c5756fb895810133c11de457eea0a79ed8bd11590b6a3224",
-      "size": 3921,
-      "normalized_sha256": "96e939608e64dfb4c5756fb895810133c11de457eea0a79ed8bd11590b6a3224"
+      "sha256": "d71d6c5ddb69876f4474fde3bee540e8692309a7a6ec9e83eb222515368451f8",
+      "size": 6580,
+      "normalized_sha256": "d71d6c5ddb69876f4474fde3bee540e8692309a7a6ec9e83eb222515368451f8"
     },
     "docs/architecture.md": {
       "role": "index",
@@ -11920,9 +11950,9 @@
     },
     "docs/decisions.md": {
       "role": "index",
-      "sha256": "5a4f66d95ae72f5f0da6be5c2627148afb958c93bfa84952a1da43c96c6e7fc8",
-      "size": 32610,
-      "normalized_sha256": "5a4f66d95ae72f5f0da6be5c2627148afb958c93bfa84952a1da43c96c6e7fc8"
+      "sha256": "5451d718db0d605acc285ec44e17b1196d5616f808e725158b705b0f0bec0a38",
+      "size": 35642,
+      "normalized_sha256": "5451d718db0d605acc285ec44e17b1196d5616f808e725158b705b0f0bec0a38"
     },
     "docs/parity-plan.md": {
       "role": "index",
