@@ -135,6 +135,69 @@ pub struct Strings {
     pub effect_dynamic_boost: String,
     /// 效果名：低音。
     pub effect_bass: String,
+    /// 汉堡菜单按钮的提示。
+    pub menu: String,
+    /// 菜单项：保存预设。
+    pub menu_save_preset: String,
+    /// 菜单项：导入 .fac。
+    pub menu_import_fac: String,
+    /// 菜单项：导出 .fac。
+    pub menu_export_fac: String,
+    /// 菜单项：打开设置。
+    pub menu_settings: String,
+    /// 菜单项：退出。
+    pub menu_quit: String,
+    /// 预设下拉框未选择时的占位文案。
+    pub preset_placeholder: String,
+    /// 预设下拉框分组：用户预设。
+    pub user_presets: String,
+    /// 预设下拉框分组：内置预设。
+    pub builtin_presets: String,
+    /// 设备下拉框项：跟随系统默认。
+    pub default_device: String,
+    /// 设备下拉框为空时的占位文案。
+    pub no_devices: String,
+    /// 高级控制：频段数。
+    pub band_count: String,
+    /// 频段数的量词/单位（中文「段」、英文「bands」）。
+    ///
+    /// 单独成键而不是从 `band_count` 里猜：靠 `contains('段')` 判断语言会让
+    /// 改一句中文文案就悄悄改掉英文后缀。
+    pub band_unit: String,
+    /// 高级控制：滤波器 Q。
+    pub filter_q: String,
+    /// Filter Q 禁用提示（引擎未暴露该命令）。
+    pub filter_q_unsupported: String,
+    /// 高级控制：恢复默认按钮。
+    pub restore_defaults: String,
+    /// 左侧面板翻转按钮（效果 ⇄ 高级控制）的无障碍标签与提示。
+    pub flip_view: String,
+    /// 平衡滑块左端标注。
+    pub balance_left: String,
+    /// 平衡滑块右端标注。
+    pub balance_right: String,
+    /// 设置窗口标题。
+    pub settings_title: String,
+    /// 设置页：音频。
+    pub settings_audio: String,
+    /// 设置页：通用。
+    pub settings_general: String,
+    /// 设置页：帮助。
+    pub settings_help: String,
+    /// 设置页「音频」里的输出设备标签。
+    pub settings_output_device: String,
+    /// 设置页「帮助」里的版本标签。
+    pub settings_version: String,
+    /// 设置页「帮助」里的项目简介。
+    pub settings_about: String,
+    /// 通用：关闭按钮。
+    pub close: String,
+    /// 对话框：文件路径输入框标签。
+    pub dialog_path: String,
+    /// 对话框：确定。
+    pub dialog_ok: String,
+    /// 对话框：取消。
+    pub dialog_cancel: String,
 }
 
 impl Strings {
@@ -220,6 +283,36 @@ fn fallback() -> Strings {
         effect_surround: "Surround".to_owned(),
         effect_dynamic_boost: "Dynamic boost".to_owned(),
         effect_bass: "Bass".to_owned(),
+        menu: "Menu".to_owned(),
+        menu_save_preset: "Save preset…".to_owned(),
+        menu_import_fac: "Import .fac preset…".to_owned(),
+        menu_export_fac: "Export .fac preset…".to_owned(),
+        menu_settings: "Settings…".to_owned(),
+        menu_quit: "Quit".to_owned(),
+        preset_placeholder: "Select preset".to_owned(),
+        user_presets: "User presets".to_owned(),
+        builtin_presets: "Built-in presets".to_owned(),
+        default_device: "System default".to_owned(),
+        no_devices: "(No output devices found)".to_owned(),
+        band_count: "EQ bands".to_owned(),
+        band_unit: "bands".to_owned(),
+        filter_q: "Filter Q".to_owned(),
+        filter_q_unsupported: "Filter Q is not exposed by the engine yet".to_owned(),
+        restore_defaults: "Restore defaults".to_owned(),
+        flip_view: "Effects / advanced EQ controls".to_owned(),
+        balance_left: "L".to_owned(),
+        balance_right: "R".to_owned(),
+        settings_title: "Settings".to_owned(),
+        settings_audio: "Audio".to_owned(),
+        settings_general: "General".to_owned(),
+        settings_help: "Help".to_owned(),
+        settings_output_device: "Output device".to_owned(),
+        settings_version: "Version".to_owned(),
+        settings_about: "voxficere — a PipeWire system-wide audio enhancer".to_owned(),
+        close: "Close".to_owned(),
+        dialog_path: "File path".to_owned(),
+        dialog_ok: "OK".to_owned(),
+        dialog_cancel: "Cancel".to_owned(),
     }
 }
 
