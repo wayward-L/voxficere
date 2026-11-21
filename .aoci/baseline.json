@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T12:22:11Z",
-  "updated_at": "2026-11-19T13:10:37Z",
+  "updated_at": "2026-11-21T10:19:17Z",
   "files": {
     ".cargo-home/registry/src/mirrors.ustc.edu.cn-38d0e5eb5da2abae/accesskit_windows-0.32.1/src/tests/mod.rs": {
       "role": "observe",
@@ -11488,21 +11488,21 @@
     },
     "README.md": {
       "role": "index",
-      "sha256": "2eabff0bfe4e542459345344647c9c69902917beca2ac1be9a0bc2c1a19e9d0e",
-      "size": 3928,
-      "normalized_sha256": "2eabff0bfe4e542459345344647c9c69902917beca2ac1be9a0bc2c1a19e9d0e"
+      "sha256": "e10214d555138ecc7fa3fd0a6cff53c92d45c5016f390dc2e9ca93a570fbfc9c",
+      "size": 5386,
+      "normalized_sha256": "e10214d555138ecc7fa3fd0a6cff53c92d45c5016f390dc2e9ca93a570fbfc9c"
     },
     "ROADMAP.md": {
       "role": "index",
-      "sha256": "0832f287fd60cf44bffcf1f2f5d398b2683b868c565fe86a238f3922fa0afa93",
-      "size": 7938,
-      "normalized_sha256": "0832f287fd60cf44bffcf1f2f5d398b2683b868c565fe86a238f3922fa0afa93"
+      "sha256": "90f5c03893226cfe50afec9f4a4c23fcf312c5f88b231294e9648debfed1ae80",
+      "size": 8333,
+      "normalized_sha256": "90f5c03893226cfe50afec9f4a4c23fcf312c5f88b231294e9648debfed1ae80"
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "ec2793a772ac66d23c58f32bc4c9e1d8f00abf79c297bd9239f10718bf59efa1",
-      "size": 241954,
-      "normalized_sha256": "ec2793a772ac66d23c58f32bc4c9e1d8f00abf79c297bd9239f10718bf59efa1"
+      "sha256": "51da25e36ecb96cddcc0044130950089928c156869fba868a7e9db1676f16f4e",
+      "size": 243118,
+      "normalized_sha256": "51da25e36ecb96cddcc0044130950089928c156869fba868a7e9db1676f16f4e"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -13840,6 +13840,12 @@
       "sha256": "9cb04b43d13ea0709cfda806885c052d61048719bf2acf845761743010191bf2",
       "size": 10073,
       "normalized_sha256": "9cb04b43d13ea0709cfda806885c052d61048719bf2acf845761743010191bf2"
+    },
+    "scripts/ci.sh": {
+      "role": "index",
+      "sha256": "03ffbd794633f11135c5eadb58b0901a34e7fac22b253d7be58754d0f9b436a2",
+      "size": 1322,
+      "normalized_sha256": "03ffbd794633f11135c5eadb58b0901a34e7fac22b253d7be58754d0f9b436a2"
     },
     "xtask/Cargo.toml": {
       "role": "index",
