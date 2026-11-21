@@ -8,18 +8,34 @@ Linux 重写：保持音频处理对等，UI 与平台接缝完全重做。
 
 ## 状态
 
-**M1（音频图打通，手工验证通过）**。虚拟输出设备 `voxficere` 能把系统音频接进来、
-经环形缓冲送到选定设备；DSP 还是直通（M2 起移植）。
+**M0–M5 已完成**，`cargo xtask ci` 全绿。虚拟输出设备 `voxficere` 接管系统默认输出，
+DSP 链与 C++ 参考逐样本一致（EQ 5/10/15/20/31 段、五个效果、主增益/平衡/音量均衡），
+20 条命令经控制通道暴露，egui 主界面与托盘/热键都走同一条通道，预设与设置会持久化，
+`.deb` 打包与开机自启已接通。下一步是 M6（MCP server、频谱可视化、多语言、Flatpak/玲珑
+评估），范围与验收见 [ROADMAP.md](ROADMAP.md)。
 
 ## 构建
 
 ```sh
-cargo xtask ci          # fmt + clippy + test + layers + licenses + assets
+scripts/ci.sh           # 全部门禁：fmt + clippy + test + parity/stage-* + e2e + layers + licenses + assets + package 检查
+cargo xtask ci          # 同上；~/.cargo 只读时改用上一行（原因见下）
 cargo xtask layers      # 只跑分层检查
 cargo run -p voxficere -- --help
 ```
 
 要求：Rust ≥ 1.90（edition 2024）、Linux、PipeWire ≥ 1.0 + WirePlumber。
+
+系统依赖（缺了门禁会显式失败而不是静默跳过）：
+
+- `libpipewire-0.3-dev` —— `crates/audio-io` 的 pkg-config 探测；
+- `libdbus-1-dev` —— 托盘 `ksni` 链接的 `libdbus-sys`；
+- `cmake` + `g++` —— 把 `reference/` 的上游 DSP 编成 `dfx-ref` 做对拍；
+- `dpkg-deb` —— `cargo xtask package` 出 `.deb`。
+
+`scripts/ci.sh` 只在 `~/.cargo/registry/src` 不可写（容器、沙箱、只读家目录）时，把
+`CARGO_HOME` 兜底指到仓库内的 `.cargo-home/`：否则 `cargo metadata` 无法解包锁文件里的
+crate，`layers` 步会报 `Read-only file system (os error 30)`——看着像依赖坏了，其实是
+缓存位置不可写。显式设置的 `CARGO_HOME` 永远优先。
 
 ```sh
 # 运行（会接管系统默认输出，退出时还原）
@@ -54,10 +70,12 @@ crates/dsp        L1  DfxDsp 端口：PEQ / Aural / Wide / Lex / Maximizer / Dly
 crates/audio-io   L2  PipeWire 图：虚拟 sink 节点、播放流、设备枚举、格式转换
 crates/engine     L4  命令注册表 + 会话 + 持久化（engine.execute(id, params)）
 crates/automation L5  控制通道（JSONL）+ 将来的 MCP server
-crates/ui-egui    L6  egui 面板、托盘、热键、i18n
+crates/desktop    L6  托盘（SNI）与 X11 全局热键，只产出意图、不碰引擎
+crates/ui-egui    L6  egui 面板与 i18n（经控制通道驱动引擎，无特权）
 apps/voxficere        GUI 入口（含 --headless）
 apps/voxficere-cli    脚本/自动化入口
-xtask                 layers / ci / licenses / assets / parity（M2）
+scripts/ci.sh         门禁入口（只读 ~/.cargo 时兜底用 .cargo-home）
+xtask                 layers / ci / licenses / assets / parity / e2e / package + 9 个 stage-*
 ```
 
 分层由 `cargo xtask layers` 强制，只能向下依赖。
@@ -65,7 +83,7 @@ xtask                 layers / ci / licenses / assets / parity（M2）
 ## 文档
 
 - [ROADMAP.md](ROADMAP.md) — 里程碑、非目标、已知风险
-- [docs/decisions.md](docs/decisions.md) — 17 条设计决策与理由（ADR）
+- [docs/decisions.md](docs/decisions.md) — 34 条设计决策与理由（ADR，注意推翻关系）
 - [docs/architecture.md](docs/architecture.md) — 数据流、线程模型、命令通道、持久化
 - [docs/parity-plan.md](docs/parity-plan.md) — DSP 模块清单与对拍方案
 - [AGENTS.md](AGENTS.md) — 开发规范（对人和 agent 同样有效）

@@ -24,7 +24,7 @@
 注意：接管默认输出是产品行为，离开进程时必须还原（ADR-0018/0020）。设备增删的
 「事件推送」留到 M3 命令通道一起补。
 
-### M2 — DSP
+### M2 — DSP（已完成）
 
 进度：EQ 已移植并 bit-exact，含主增益/平衡/归一化增益级与音量均衡（`cargo xtask stage-eq`，71 组，含 20 秒安静素材）；Maximizer 已移植并 bit-exact（`cargo xtask stage-maximizer`，24 组，覆盖限幅与 wet/dry）；Aural（ambience）已移植并 bit-exact（`cargo xtask stage-aural`，24 组）；Wide（surround）已移植并 bit-exact（`cargo xtask stage-wide`，20 组，V2.0.3 版处理只用中置/侧向分解、延迟线参数是死代码）；四者都进了 CI；Lex（fidelity 的混响）已移植并 bit-exact（`cargo xtask stage-lex`，20 组，立体声全设置）；Dly8（延迟/梳状/乒乓积木）已移植并 bit-exact（`cargo xtask stage-dly8`，24 组）。DFX 的实际 DSP 只有一个函数 `ply0`（`Play32.c`），它内部串联 Aural/Lex/Dly8/Maximizer/Widener——`Play` 链（`ply0`）已拼好并 bit-exact（`cargo xtask stage-play`，32 组，覆盖全开/单模块/耳机/bypass；交叉馈入在上游是死代码，headphone 只走 Dly8）；频谱（10 段固定带通电平表）已移植并 bit-exact（`cargo xtask stage-spectrum`，24 组 × 188 块，逐块完全一致）。**M2 的 DSP 面已全部完成**。
 
@@ -35,7 +35,7 @@
 （5/10/15/20/31 段、每段频率、Q、±12 dB）+ balance + master gain + volume leveling
 全部可用。
 
-### M3 — 命令与 CLI
+### M3 — 命令与 CLI（已完成）
 
 进度：效果值映射（UI 0–10 → MIDI → DSP 参数的五张量化表 + `dfxpComm` 组合逻辑 +
 bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stage-mapping`，
@@ -49,7 +49,7 @@ bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stag
 
 验收：集成测试覆盖全部命令；状态变更事件可订阅；非法参数返回结构化错误而不 panic。
 
-### M4 — UI
+### M4 — UI（已完成）
 
 进度：
 
@@ -68,7 +68,7 @@ bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stag
 验收：UI 里做的每一件事都能用 CLI 复现；X11 与 Wayland 会话下都能起托盘和热键；
 `egui_kittest` 布局快照通过。
 
-### M5 — 预设与交付
+### M5 — 预设与交付（已完成）
 
 进度：
 
@@ -91,9 +91,14 @@ bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stag
 
 验收：预设往返不丢字段；损坏配置不崩且回落默认；`.deb` 安装/卸载干净。
 
-### M6 — 收尾
+### M6 — 收尾（未开始）
 
-MCP server（薄壳）、频谱可视化、29 语言、Flatpak/玲珑评估。
+- [ ] MCP server（薄壳，搭在既有 JSONL 协议上）
+- [ ] 频谱可视化（`crates/dsp::Spectrum` 已 bit-exact，缺 `spectrum.get` 命令与界面绘制）
+- [ ] 29 语言（v1 只中英，文案见 `assets/strings/`）
+- [ ] Flatpak/玲珑评估（结论要写进 ADR，不要只留在讨论里）
+
+验收：四项各自有可复现的验证方式，且 `cargo xtask ci` 保持全绿。
 
 ## 非目标（v1 不做）
 
