@@ -17,23 +17,30 @@
 //! - `DspCommand::NumBands` 会整体重建 `GraphicEq`，把此前设置的所有频段
 //!   频率/增益丢掉，并清空滤波器状态；控制层只在换段数时发它。//! （上游 bypass 也是干拷贝）。
 
+use std::sync::Arc;
+
 use crate::command::DspCommand;
 use crate::effects::{EffectSwitches, EffectValues, Effects, MusicMode};
 use crate::eq::GraphicEq;
 use crate::play::Play;
+use crate::spectrum::{Spectrum, SpectrumBands};
 
-/// 一条完整的处理流水（EQ + Play）。
-/// 一条完整的处理流水（EQ + Play）。
+/// 一条完整的处理流水（EQ + Play + 频谱表）。
 ///
 /// 字段分成两类：
-/// - 真正的处理状态：`eq`、`play`；
+/// - 真正的处理状态：`eq`、`play`；`spectrum` 只读输入、不写缓冲（给 UI 用）；
 /// - 控制侧镜像：`effects`（量化表）、`values`/`switches`（UI 旋钮与开关）、
 ///   `mode`、`power`、`eq_on`。镜像保证换采样率或重发参数时能整体重算，
 ///   而不是把状态留在各个子模块里。
+///
+/// `bands` 是给控制线程看的无锁发布槽：音频线程每个量子覆盖一次，`engine` 的
+/// `spectrum.get` 直接读，不需要经过主循环搬运。
 pub struct Processor {
     sample_rate: f32,
     eq: GraphicEq,
     play: Play,
+    spectrum: Spectrum,
+    bands: Arc<SpectrumBands>,
     effects: Effects,
     values: EffectValues,
     switches: EffectSwitches,
@@ -43,13 +50,22 @@ pub struct Processor {
 }
 
 impl Processor {
-    /// 按采样率建一条默认流水（EQ 10 段、效果全开、power 开）。
-    /// 按采样率建一条默认流水（EQ 10 段、效果全开、power 开）。
+    /// 按采样率建一条默认流水（EQ 10 段、效果全开、power 开、频谱表 40 ms 刷新）。
     ///
     /// 非法采样率回落到 48 kHz（表达式 `DEFAULT_LAST_BAND_HZ.max(48_000.0)`
     /// 的值就是 48000，这里的写法是沿用上游的默认常量组合，不必按字面理解）。
-    /// 构造会分配 EQ 的段向量、Play 的延迟线（1 MiB）与量化表，必须在控制线程做。
+    /// 构造会分配 EQ 的段向量、Play 的延迟线（1 MiB）、量化表与频谱延迟环，
+    /// 必须在控制线程做。
     pub fn new(sample_rate: f32) -> Self {
+        Self::with_bands(sample_rate, SpectrumBands::new())
+    }
+
+    /// 同上，但复用调用方给的频谱发布槽。
+    ///
+    /// `audio-io` 用它：图在控制线程先建好 `Arc<SpectrumBands>` 交给引擎，再让每个
+    /// 播放回调里的 `Processor` 写同一块槽位。这样重建播放流（`rebuild_playback`）
+    /// 换掉 `Processor` 时，控制侧持有的句柄不会失效。
+    pub fn with_bands(sample_rate: f32, bands: Arc<SpectrumBands>) -> Self {
         let value = if sample_rate.is_finite() && sample_rate > 0.0 {
             sample_rate
         } else {
@@ -59,6 +75,8 @@ impl Processor {
             sample_rate: value,
             eq: GraphicEq::new(10, value),
             play: Play::new(value),
+            spectrum: Spectrum::new(crate::spectrum::DEFAULT_REFRESH_SECS, 0.0),
+            bands,
             effects: Effects::new(value),
             values: EffectValues::default(),
             switches: EffectSwitches::default(),
@@ -90,6 +108,8 @@ impl Processor {
         self.eq.set_sample_rate(sample_rate);
         self.play.set_sample_rate(sample_rate);
         self.effects.set_sample_rate(sample_rate);
+        // 频谱表也要跟着换：`set_sample_rate` 会重算内部抽取比与平滑系数并清空显示。
+        self.spectrum.set_sample_rate(sample_rate);
         self.reapply_effects();
     }
 
@@ -123,6 +143,16 @@ impl Processor {
     /// Play 链可变视图。
     pub fn play_mut(&mut self) -> &mut Play {
         &mut self.play
+    }
+
+    /// 频谱表视图（10 段 0..1 电平）。
+    pub fn spectrum(&self) -> &Spectrum {
+        &self.spectrum
+    }
+
+    /// 控制线程侧的频谱发布槽（与 `audio-io` 共享同一个 `Arc`）。
+    pub fn bands(&self) -> &Arc<SpectrumBands> {
+        &self.bands
     }
 
     /// 效果映射层视图。
@@ -221,8 +251,7 @@ impl Processor {
         }
     }
 
-    /// 处理一块交错 f32；`power` 关闭时原样返回 `true`（直通）。
-    /// 处理一块交错 f32；`power` 关闭时原样返回 `true`（直通）。
+    /// 处理一块交错 f32；`power` 关闭时缓冲逐位直通。
     ///
     /// - `buffer` 是交错布局，长度必须至少 `frames * channels`；
     /// - 多出来的尾部样本不处理（只切前 `expected` 个）；
@@ -231,19 +260,37 @@ impl Processor {
     ///
     /// 这段在音频线程里跑，除了子模块内部（构造时就分配好的延迟线）之外没有
     /// 分配；`eq.process`/`play.process` 的 `bool` 失败会向上传播。
+    ///
+    /// 频谱表**不在 `power` 的短路里**：它只读输入、不写缓冲，所以旁路时仍然跑。
+    /// 否则关一次电源，UI 上十根柱子会停在最后一帧，看起来像卡死。旁路时把
+    /// `processing_on = false` 传下去，电平按上游语义缓慢归零（输入算 0）。
     pub fn process(&mut self, buffer: &mut [f32], frames: usize, channels: usize) -> bool {
-        if !self.power || channels == 0 || frames == 0 {
+        if channels == 0 || frames == 0 {
             return true;
         }
         let expected = frames.saturating_mul(channels);
         if buffer.len() < expected {
             return false;
         }
-        let block = &mut buffer[..expected];
-        if self.eq_on && !self.eq.process(block, channels) {
-            return false;
+        if self.power {
+            let block = &mut buffer[..expected];
+            if self.eq_on && !self.eq.process(block, channels) {
+                return false;
+            }
+            if !self.play.process(block, frames, channels) {
+                return false;
+            }
         }
-        self.play.process(block, frames, channels)
+        // 处理之后的信号才是用户听到的，频谱量的是它（与上游 dfxpProcessReal 的
+        // 顺序一致：处理 → 频谱 → 输出）。
+        let block = &buffer[..expected];
+        if self
+            .spectrum
+            .process(block, frames, channels, self.sample_rate, self.power)
+        {
+            self.bands.store(self.spectrum.band_values());
+        }
+        true
     }
 
     // 把当前镜像（values/switches/mode）重新算一遍并写进 Play。
@@ -308,6 +355,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use crate::spectrum::NUM_BANDS;
 
     fn sine(frames: usize, channels: usize) -> Vec<f32> {
         (0..frames)
@@ -369,5 +417,51 @@ mod tests {
         }));
         let gain = processor.eq().band_gain(3).unwrap();
         assert!((gain - 6.0).abs() < 1e-4);
+    }
+
+    #[test]
+    // 契约：处理过的声音要在发布槽里出现，且发布值与 `spectrum().band_values()`
+    // 逐位一致（发布只是搬运，不做二次加工）。
+    fn spectrum_bands_publish_processed_audio() {
+        let mut processor = Processor::new(48_000.0);
+        let mut buffer = sine(4_800, 2);
+        // 刷新周期 40 ms，多喂几个周期才跨过第一次刷新点。
+        for _ in 0..6 {
+            assert!(processor.process(&mut buffer, 4_800, 2));
+        }
+        let published = processor.bands().load();
+        assert_eq!(published, *processor.spectrum().band_values());
+        let peak = published.iter().copied().fold(0.0f32, f32::max);
+        assert!(peak > 0.01, "十段电平都没起来：{published:?}");
+        assert!(published.iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
+    // 契约：电源关闭时缓冲逐位直通，但频谱仍在发布（否则 UI 会停在最后一帧）。
+    // 同时守住 `processing_on = power` 的语义：旁路时输入算 0，电平贴近底噪。
+    fn spectrum_keeps_publishing_while_bypassed() {
+        let mut processor = Processor::new(48_000.0);
+        processor.set_power(false);
+        let mut buffer = sine(4_800, 2);
+        let original = buffer.clone();
+        for _ in 0..6 {
+            assert!(processor.process(&mut buffer, 4_800, 2));
+        }
+        assert_eq!(buffer, original, "旁路必须逐位直通");
+        let published = processor.bands().load();
+        assert_eq!(published, *processor.spectrum().band_values());
+        let peak = published.iter().copied().fold(0.0f32, f32::max);
+        assert!(peak < 0.01, "旁路时电平不该跟着信号走：{published:?}");
+        assert!(published.iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
+    // 契约：`with_bands` 必须复用调用方给的槽位（重建播放流时引擎持有的句柄不能失效）。
+    fn with_bands_shares_the_publisher() {
+        let bands = SpectrumBands::new();
+        let processor = Processor::with_bands(48_000.0, bands.clone());
+        assert!(Arc::ptr_eq(processor.bands(), &bands));
+        // 新构造的槽位是静音。
+        assert_eq!(bands.load(), [0.0; NUM_BANDS]);
     }
 }

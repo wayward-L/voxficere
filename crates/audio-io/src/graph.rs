@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use voxficere_dsp::{CommandQueue, Processor};
+use voxficere_dsp::{CommandQueue, Processor, SpectrumBands};
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -211,6 +211,8 @@ struct Shared {
     ports: RefCell<HashMap<u32, PortEntry>>,
     /// 引擎 → 音频线程的参数队列（无锁；`None` = 纯直通图，不过参数）。
     commands: Option<Arc<CommandQueue>>,
+    /// 音频线程 → 控制侧的十段频谱电平（无锁发布槽，和引擎共享同一个 `Arc`）。
+    spectrum: Arc<SpectrumBands>,
     /// 我们自己建立的 link，必须持有，否则会被回收。
     ///
     /// pipewire-rs 的 proxy 在 drop 时会销毁对应对象；链路对象被回收后音频就断了。
@@ -262,6 +264,11 @@ pub struct AudioGraph {
     _capture_listener: pw::stream::StreamListener<CaptureData>,
     _registry_listener: pw::registry::Listener,
     shared: Rc<Shared>,
+    /// 十段频谱电平的控制侧句柄（与 `Shared` 里的是同一个 `Arc`）。
+    ///
+    /// 单独留一份是因为 `Shared` 只在 data-loop 线程可达，而控制线程（引擎）要
+    /// 在任意时刻读最近一帧，不能经过 `Rc`。
+    spectrum: Arc<SpectrumBands>,
     /// 上一次 `stats()` 看到的采集帧数，用来算帧增量。
     last_captured: Cell<u64>,
     rate: u32,
@@ -310,6 +317,10 @@ impl AudioGraph {
             .get_registry_rc()
             .map_err(|error| AudioIoError::Graph(error.to_string()))?;
 
+        // 频谱发布槽在控制线程建好，再分别交给 `Shared`（音频线程写）与
+        // `AudioGraph`（引擎读）。
+        let spectrum = SpectrumBands::new();
+
         let shared = Rc::new(Shared {
             core: core.clone(),
             registry: registry.clone(),
@@ -336,6 +347,7 @@ impl AudioGraph {
             known_previous: RefCell::new(options.previous_default.clone()),
             owns_default: Cell::new(false),
             commands: options.commands.clone(),
+            spectrum: spectrum.clone(),
         });
 
         let registry_listener = {
@@ -358,6 +370,7 @@ impl AudioGraph {
             _capture_listener: capture_listener,
             _registry_listener: registry_listener,
             shared,
+            spectrum,
             last_captured: Cell::new(0),
             rate: GRAPH_RATE,
             channels: GRAPH_CHANNELS,
@@ -562,6 +575,15 @@ impl AudioGraph {
     /// 采到的总帧数（诊断用，单调递增，从建图起算）。
     pub fn captured_frames(&self) -> u64 {
         self.shared.captured_frames.load(Ordering::Relaxed)
+    }
+
+    /// 十段频谱电平的控制侧句柄（`engine.set_spectrum` 用它，`spectrum.get` 读）。
+    ///
+    /// 返回 `Arc` 的克隆而不是快照：调用方通常只在建图后取一次，之后由引擎
+    /// 在命令里按需读。播放流重建会换掉 `Processor`，但发布槽还是同一个，
+    /// 所以早期拿到的句柄不会失效（重建时槽位会被清零一次）。
+    pub fn spectrum(&self) -> Arc<SpectrumBands> {
+        self.spectrum.clone()
     }
 
     /// 因环形缓冲满而被丢弃的帧数（诊断用，累计）。
@@ -1395,10 +1417,12 @@ fn build_playback(
     };
 
     // scratch 按环容量预分配，处理器在同一条流的生命周期内复用：回调内零分配。
+    // 重建播放流时新的 `Processor` 从零累积，旧柱子不该留在屏幕上。
+    shared.spectrum.clear();
     let data = PlaybackData {
         shared: shared.clone(),
         scratch: vec![0.0; RING_CAPACITY_FRAMES * GRAPH_CHANNELS],
-        processor: Processor::new(GRAPH_RATE as f32),
+        processor: Processor::with_bands(GRAPH_RATE as f32, shared.spectrum.clone()),
     };
     let listener = stream
         .add_local_listener_with_user_data(data)

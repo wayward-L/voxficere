@@ -37,7 +37,7 @@
 //! # revision、dirty 与落盘
 //!
 //! - `revision` 只在 [`Engine::update`] 成功时 +1（[`Engine::load_config`] 因为整份
-//!   替换状态也 +1）。只读命令（`app.status`、`stream.status`、`device.list`、
+//!   替换状态也 +1）。只读命令（`app.status`、`stream.status`、`device.list`、`spectrum.get`、
 //!   `preset.list`、`app.quit`）不动它。UI 只比较 revision 决定要不要重绘。
 //! - `ui.set_language` 与 `app.autostart` 只改界面/开机偏好：置 `dirty`，**不**递增
 //!   revision——它们不改变声音，也不需要音频线程重推参数。
@@ -59,7 +59,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use voxficere_dsp::{CommandQueue, DspCommand};
+use voxficere_dsp::{CommandQueue, DspCommand, NUM_BANDS, SpectrumBands};
 
 use voxficere_audio_io::{DeviceInfo, StreamStats};
 use voxficere_model::{
@@ -84,6 +84,11 @@ pub struct Engine {
     devices: Vec<DeviceInfo>,
     /// 往音频线程下达参数的队列（M3 接入；`None` 表示当前没有活着的音频图）。
     commands: Option<Arc<CommandQueue>>,
+    /// 十段频谱电平的读取端（`None` 表示没有音频图，`spectrum.get` 回全零）。
+    ///
+    /// 它和 `commands` 是一对反方向句柄：`commands` 由引擎写给音频线程，这个由
+    /// 音频线程写给引擎（内部是十个原子字，音频线程不加锁、不分配）。
+    spectrum: Option<Arc<SpectrumBands>>,
     /// 预设目录覆盖（测试用；`None` 走 `$XDG_DATA_HOME/voxficere/presets`）。
     presets_dir: Option<std::path::PathBuf>,
     /// 配置文件路径（`None` 表示不落盘，测试与 `--headless --duration` 用）。
@@ -117,6 +122,7 @@ impl Engine {
             stats: StreamStats::default(),
             devices: Vec::new(),
             commands: None,
+            spectrum: None,
             presets_dir: None,
             config_path: None,
             dirty: false,
@@ -142,6 +148,7 @@ impl Engine {
             stats: StreamStats::default(),
             devices: Vec::new(),
             commands: None,
+            spectrum: None,
             presets_dir: None,
             config_path: None,
             dirty: true,
@@ -185,6 +192,7 @@ impl Engine {
     /// - `app.status`：整个 [`Engine::status_json`]（UI 一次拿全量快照）；
     /// - `stream.status`：`active_streams` / `latency_ms` / `xruns` / `bypassed`；
     /// - `device.list`：设备列表 + 当前选择（扫描未完成时列表为空，不算错误）；
+    /// - `spectrum.get`：十段频谱电平 + `available`（没有音频图时是全零，不算错误）；
     /// - `preset.list`：预设目录、用户预设名（排序）、内置预设名；
     /// - `app.quit`：只回 `{"quit":true}`，真正的退出由控制服务端/主循环完成。
     ///
@@ -218,6 +226,23 @@ impl Engine {
                 "xruns": self.stats.xruns,
                 "bypassed": self.stats.is_bypassed(),
             })),
+            // 十段频谱电平（0..1）。只读，读的是音频线程刚发布的最近一帧：
+            // 不经过主循环搬运，也不进 `revision`。
+            //
+            // 没有音频图时（`--command`、只跑命令的场景）回全零并标
+            // `available=false`，而不是报错——UI 用这个标志决定画柱子还是画骨架，
+            // 图没起来是正常状态，不该变成一个错误弹窗。
+            "spectrum.get" => {
+                let bands = self
+                    .spectrum
+                    .as_ref()
+                    .map(|bands| bands.load().to_vec())
+                    .unwrap_or_else(|| vec![0.0; NUM_BANDS]);
+                Ok(json!({
+                    "bands": bands,
+                    "available": self.spectrum.is_some(),
+                }))
+            }
             // 引擎不是事件循环，退出没有副作用：回执交给协议层，
             // 由控制服务端置停止标志、主循环在下一个 tick 收尾。
             "app.quit" => Ok(json!({ "quit": true })),
@@ -771,6 +796,14 @@ impl Engine {
     pub fn set_command_queue(&mut self, commands: Arc<CommandQueue>) {
         self.commands = Some(commands);
         self.sync_commands();
+    }
+
+    /// 接上音频图的频谱发布槽（启动时在 `AudioGraph::new` 之后由 `apps/voxficere` 调用）。
+    ///
+    /// 与 [`Self::set_command_queue`] 是两个方向：那边是引擎写音频线程，这边是读。
+    /// 不接也能工作——`spectrum.get` 会回全零并标 `available=false`。
+    pub fn set_spectrum(&mut self, spectrum: Arc<SpectrumBands>) {
+        self.spectrum = Some(spectrum);
     }
 
     /// 列出预设目录里的 `.vxf` 名字（按名字排序）。
@@ -1635,5 +1668,43 @@ mod tests {
         let reparsed = voxficere_format::fac::parse_fac(&text).unwrap();
         assert_eq!(reparsed.eq_on, engine.settings().eq.on);
         assert!((reparsed.effects[5] - 6.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn spectrum_get_reports_available_and_latest_frame() {
+        // 契约一：没有音频图时也成功，回十段全零并标 available=false——
+        // `--command` 模式下 UI/脚本不该看到错误。
+        let mut engine = Engine::new();
+        let result = engine.execute("spectrum.get", json!({})).unwrap();
+        assert_eq!(result["available"], json!(false));
+        assert_eq!(result["bands"].as_array().unwrap().len(), NUM_BANDS);
+        assert!(
+            result["bands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v == &json!(0.0))
+        );
+
+        // 契约二：接上发布槽后读到的就是音频线程写进去的那一帧，
+        // 且 command 不动 revision（只读）。
+        let bands = SpectrumBands::new();
+        bands.store(&[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]);
+        engine.set_spectrum(bands.clone());
+        let revision = engine.revision();
+        let result = engine.execute("spectrum.get", json!({})).unwrap();
+        assert_eq!(result["available"], json!(true));
+        let reported: Vec<f32> = result["bands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_f64().unwrap() as f32)
+            .collect();
+        assert_eq!(reported, bands.load());
+        assert_eq!(engine.revision(), revision);
+
+        // 契约三：非有限值不许穿过发布槽（UI 会把 NaN 画成空白）。
+        bands.store(&[f32::NAN; NUM_BANDS]);
+        assert!(bands.load().iter().all(|value| *value == 0.0));
     }
 }

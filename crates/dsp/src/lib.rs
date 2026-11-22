@@ -63,7 +63,7 @@ pub use mapping::{EffectQuantizers, MidiTable, ui_to_midi};
 pub use maximizer::Maximizer;
 pub use play::{BassCoefficients, Play};
 pub use processor::Processor;
-pub use spectrum::{MAX_BAND_BUFFER_LEN, NUM_BANDS, Spectrum};
+pub use spectrum::{MAX_BAND_BUFFER_LEN, NUM_BANDS, Spectrum, SpectrumBands};
 pub use wide::Wide;
 
 /// planar（声道优先）音频块视图。

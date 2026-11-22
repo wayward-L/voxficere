@@ -279,6 +279,8 @@ fn run_audio_only(
     // 之后的每 tick 会持续刷新设备表；这里先填一次，保证控制通道刚起来、UI/CLI
     // 刚开始查询时就能看到设备。
     engine.set_devices(graph.devices());
+    // 频谱读数走同一个无锁槽位：命令通道不必每帧搬运十个 float，UI 按需读。
+    engine.set_spectrum(graph.spectrum());
     // 必须放在接管默认输出之后：状态文件记录的是「被我们覆盖前的默认设备」，
     // 只有接管完成后 `previous_default()` 才有意义。
     record_running_state(&graph);
@@ -540,6 +542,10 @@ fn run_audio_thread(
             return;
         }
     };
+    // 引擎在最外层（主线程）持有：这里只把频谱发布槽接进去，之后命令侧就能读。
+    if let Ok(mut engine) = engine.lock() {
+        engine.set_spectrum(graph.spectrum());
+    }
     record_running_state(&graph);
     let payload = GraphInfo {
         devices: graph.devices().to_vec(),

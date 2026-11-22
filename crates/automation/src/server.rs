@@ -30,7 +30,14 @@ use crate::handle_line;
 /// 白名单只收这三个。其余命令（包括语义上只读的 `preset.list`）成功后都会广播
 /// `state.changed`：广播只带命令 id、不携带状态，客户端自己决定要不要重拉
 /// `app.status`，多一条事件不影响正确性；反过来漏广播才会让 UI 停留在旧快照。
-const READ_ONLY: [&str; 3] = ["app.status", "stream.status", "device.list"];
+const READ_ONLY: [&str; 4] = [
+    "app.status",
+    "stream.status",
+    "device.list",
+    // 频谱读数由 UI 以 ~30 Hz 轮询：每次成功都广播一条事件会把通道灌满，
+    // 而且它本来就不改变任何状态。
+    "spectrum.get",
+];
 
 /// 进程内唯一的引擎，被所有连接线程与主循环共享。
 type SharedEngine = Arc<Mutex<Engine>>;
@@ -313,6 +320,27 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         handle.join().expect("服务端线程应当结束");
         assert!(!path.exists(), "退出后 socket 文件应当被删除");
+    }
+
+    /// `spectrum.get` 的线上形状：只读、无参数，没有音频图时回十段零 + `available:false`。
+    /// 它同时是「只读命令不进 READ_ONLY 就会灌事件」的那条白名单的回归点。
+    #[test]
+    fn spectrum_get_round_trips_without_an_audio_graph() {
+        let path = socket_path("spectrum");
+        let (stop, handle) = start(&path);
+
+        let response = exchange(&path, r#"{"id":"spectrum.get","seq":7}"#);
+        assert!(response.contains(r#""ok":true"#), "响应：{response}");
+        assert!(
+            response.contains(r#""available":false"#),
+            "响应：{response}"
+        );
+        assert!(response.contains(r#""bands""#), "响应：{response}");
+        // 响应里没有 revision——命令回执不带状态版本，版本只在 app.status 与广播里。
+        assert!(!response.contains(r#""revision""#), "响应：{response}");
+
+        stop.store(true, Ordering::Relaxed);
+        handle.join().expect("服务端线程应当结束");
     }
 
     /// 坏输入必须得到结构化 `bad_request` 响应、连接不崩；服务端继续可用。

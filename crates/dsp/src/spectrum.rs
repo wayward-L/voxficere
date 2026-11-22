@@ -22,6 +22,9 @@
 // 对 f32 没有意义，但保留原样便于与 `spectrumReset.cpp` 对照审查。
 #![allow(clippy::excessive_precision)]
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 /// 频段数（上游固定 10 段，`SPECTRUM_MAX_NUM_BANDS`）。
 pub const NUM_BANDS: usize = 10;
 
@@ -514,6 +517,66 @@ impl Spectrum {
             filter.a1 = FILTER_A1[band];
             filter.a2 = FILTER_A2[band];
             filter.gain = sensitivity * BAND_WARP[band] / (channels * FILTER_DENOM[band]);
+        }
+    }
+}
+
+/// 频谱电平的无锁发布槽：音频线程写、控制线程读。
+///
+/// 音频线程既不能分配也不能加锁（`docs/architecture.md` 的 data-loop 禁令），
+/// 控制侧又要在任意时刻读到「最近一帧」，所以这里用 `[AtomicU32; NUM_BANDS]`
+/// 存 f32 的位模式：
+///
+/// - 写侧：每个量子（或每个刷新点）`Relaxed` 覆盖十个字；
+/// - 读侧：`Relaxed` 逐字读回，不要求十段属于同一帧。
+///
+/// 为什么不追求跨字段一致：十段本就在 40 ms 的刷新点成组产生，读侧最多看到
+/// 相邻两帧混在一起，那是一帧的显示差异，UI 不可感知；而引入 seqlock 会给音频
+/// 线程加一次重试循环，得不偿失。f32 的位模式经 `to_bits`/`from_bits` 往返无损，
+/// 不受 NaN payload 规范化影响（生产者只写有限值）。
+#[derive(Debug)]
+pub struct SpectrumBands {
+    values: [AtomicU32; NUM_BANDS],
+}
+
+impl SpectrumBands {
+    /// 建一个全零的发布槽。返回 `Arc` 是因为写端在音频线程、读端在控制线程。
+    ///
+    /// 构造会分配一次（`Arc` + 十个原子字），只能在控制线程调用。
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            values: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
+        })
+    }
+
+    /// 发布一帧十段电平（0..1）。非有限值按 0 处理：宁可少画一根柱子，也不让
+    /// UI 收到 NaN 后把整块面板画成空白。
+    pub fn store(&self, values: &[f32; NUM_BANDS]) {
+        for (slot, value) in self.values.iter().zip(values.iter()) {
+            let bits = if value.is_finite() {
+                value.max(0.0).to_bits()
+            } else {
+                0.0f32.to_bits()
+            };
+            slot.store(bits, Ordering::Relaxed);
+        }
+    }
+
+    /// 读最近一帧十段电平。没有音频图在跑时恒为全零。
+    pub fn load(&self) -> [f32; NUM_BANDS] {
+        std::array::from_fn(|index| f32::from_bits(self.values[index].load(Ordering::Relaxed)))
+    }
+
+    /// 清空成静音。重建播放流时用：新的 `Processor` 从零开始累积，旧柱子不该留在屏幕上。
+    pub fn clear(&self) {
+        self.store(&[0.0; NUM_BANDS]);
+    }
+}
+
+impl Default for SpectrumBands {
+    fn default() -> Self {
+        Self {
+            values: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
         }
     }
 }
