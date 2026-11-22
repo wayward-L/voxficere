@@ -94,7 +94,7 @@ bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stag
 ### M6 — 收尾（未开始）
 
 - [ ] MCP server（薄壳，搭在既有 JSONL 协议上）
-- [ ] 频谱可视化（`crates/dsp::Spectrum` 已 bit-exact，缺 `spectrum.get` 命令与界面绘制）
+- [x] 频谱可视化（`spectrum.get` 命令 + EQ 面板背景十段柱，见 ADR-0036）
 - [ ] 29 语言（v1 只中英，文案见 `assets/strings/`）
 - [ ] Flatpak/玲珑评估（结论要写进 ADR，不要只留在讨论里）
 

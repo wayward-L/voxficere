@@ -10,9 +10,9 @@ Linux 重写：保持音频处理对等，UI 与平台接缝完全重做。
 
 **M0–M5 已完成**，`cargo xtask ci` 全绿。虚拟输出设备 `voxficere` 接管系统默认输出，
 DSP 链与 C++ 参考逐样本一致（EQ 5/10/15/20/31 段、五个效果、主增益/平衡/音量均衡），
-20 条命令经控制通道暴露，egui 主界面与托盘/热键都走同一条通道，预设与设置会持久化，
-`.deb` 打包与开机自启已接通。下一步是 M6（MCP server、频谱可视化、多语言、Flatpak/玲珑
-评估），范围与验收见 [ROADMAP.md](ROADMAP.md)。
+21 条命令经控制通道暴露，egui 主界面与托盘/热键都走同一条通道，预设与设置会持久化，
+`.deb` 打包与开机自启已接通。M6 进行中：频谱可视化已完成（`spectrum.get` + EQ 面板
+十段柱），剩下 MCP server、多语言与 Flatpak/玲珑评估，范围与验收见 [ROADMAP.md](ROADMAP.md)。
 
 ## 构建
 
@@ -83,7 +83,7 @@ xtask                 layers / ci / licenses / assets / parity / e2e / package +
 ## 文档
 
 - [ROADMAP.md](ROADMAP.md) — 里程碑、非目标、已知风险
-- [docs/decisions.md](docs/decisions.md) — 34 条设计决策与理由（ADR，注意推翻关系）
+- [docs/decisions.md](docs/decisions.md) — 36 条设计决策与理由（ADR，注意推翻关系）
 - [docs/architecture.md](docs/architecture.md) — 数据流、线程模型、命令通道、持久化
 - [docs/parity-plan.md](docs/parity-plan.md) — DSP 模块清单与对拍方案
 - [AGENTS.md](AGENTS.md) — 开发规范（对人和 agent 同样有效）
