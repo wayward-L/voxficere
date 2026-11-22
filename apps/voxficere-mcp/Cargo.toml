@@ -1,0 +1,18 @@
+[package]
+name = "voxficere-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# 只有 bin（没有 lib）：协议逻辑在 `voxficere-automation` 的 `mcp` 模块里，
+# 这里只负责把 stdin/stdout 接上去，保持「薄壳」（ADR-0037）。
+[[bin]]
+name = "voxficere-mcp"
+path = "src/main.rs"
+
+[dependencies]
+voxficere-automation.workspace = true
+
+[lints]
+workspace = true

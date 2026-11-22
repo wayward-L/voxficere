@@ -3398,6 +3398,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxficere-mcp"
+version = "0.1.0"
+dependencies = [
+ "voxficere-automation",
+]
+
+[[package]]
 name = "voxficere-model"
 version = "0.1.0"
 dependencies = [

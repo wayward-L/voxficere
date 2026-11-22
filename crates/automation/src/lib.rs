@@ -20,9 +20,12 @@
 //! - **协议层永不 panic**：所有解析/序列化失败都变成结构化错误响应，见 [`handle_line`]。
 //!
 //! 这个 crate 只依赖 `engine`：协议不知道 socket、不知道线程，纯函数好测；
-//! socket 监听在 `server.rs`，客户端在 `client.rs`。
+//! socket 监听在 `server.rs`，客户端在 `client.rs`，MCP（stdio 上的 JSON-RPC）
+//! 在 `mcp.rs`——它只是把工具调用转成同一条命令，不引入第二种引擎访问方式
+//! （ADR-0037）。
 
 pub mod client;
+pub mod mcp;
 pub mod server;
 pub use client::{ClientError, ControlClient};
 pub use server::ControlServer;

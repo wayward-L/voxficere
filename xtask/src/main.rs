@@ -197,6 +197,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("voxficere-desktop", 6),
     ("voxficere", 7),
     ("voxficere-cli", 7),
+    ("voxficere-mcp", 7),
     ("xtask", 8),
 ];
 

@@ -37,9 +37,11 @@ pub const DESKTOP_FILE: &str = "assets/package/voxficere.desktop";
 /// 图标（hicolor 128×128 可缩放）。
 pub const ICON_FILE: &str = "assets/package/voxficere.svg";
 /// 二进制（release 构建产物）。
-pub const BINARIES: [(&str, &str); 2] = [
+pub const BINARIES: [(&str, &str); 3] = [
     ("voxficere", "voxficere"),
     ("voxficere-cli", "voxficere-cli"),
+    // MCP server 是独立进程（ADR-0037）：客户端用 stdio 拉起它，它再连控制通道。
+    ("voxficere-mcp", "voxficere-mcp"),
 ];
 /// 运行时依赖（由 release 二进制的 `readelf -d` 直接 NEEDED 得出）。
 pub const DEPENDS: &str = "libc6, libgcc-s1, libdbus-1-3, libpipewire-0.3-0";
@@ -48,7 +50,7 @@ pub const ARCH: &str = "amd64";
 
 /// 打出 `target/package/voxficere_<version>_amd64.deb`。
 ///
-/// 流程：校验资产 → `cargo build --release`（两个 bin）→ 组 staging 树
+/// 流程：校验资产 → `cargo build --release`（三个 bin）→ 组 staging 树
 /// `target/package/voxficere_<version>_amd64/` → 写 control/copyright/changelog →
 /// 修正权限 → `dpkg-deb --build --root-owner-group`。
 ///
@@ -68,6 +70,8 @@ pub fn run(root: &Path, version: &str) -> Result<()> {
             "voxficere",
             "-p",
             "voxficere-cli",
+            "-p",
+            "voxficere-mcp",
         ])
         .current_dir(root)
         .status()
