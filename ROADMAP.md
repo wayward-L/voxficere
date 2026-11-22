@@ -93,7 +93,7 @@ bass boost 的参数均衡系数表）已移植并 bit-exact（`cargo xtask stag
 
 ### M6 — 收尾（未开始）
 
-- [ ] MCP server（薄壳，搭在既有 JSONL 协议上）
+- [x] MCP server（独立 `voxficere-mcp` 进程，21 个工具与命令一一对应，ADR-0037）
 - [x] 频谱可视化（`spectrum.get` 命令 + EQ 面板背景十段柱，见 ADR-0036）
 - [ ] 29 语言（v1 只中英，文案见 `assets/strings/`）
 - [ ] Flatpak/玲珑评估（结论要写进 ADR，不要只留在讨论里）

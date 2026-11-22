@@ -85,7 +85,29 @@ UI、CLI、控制通道、将来的 MCP 都是它的客户端。
 {"event":"stream.status","params":{"active":2,"latency_ms":11.4,"xruns":0}}
 ```
 
-事件按 30–60 Hz 合并推送；频谱复用同一条通道。
+事件是「变更即推」（`state.changed` 只带命令 id，不携带状态）。频谱走**拉**：
+UI 在窗口可见时以约 30 Hz 调 `spectrum.get`，读的是音频线程发布的无锁槽位，
+不经过事件通道（ADR-0036）。
+
+## MCP server
+
+`voxficere-mcp` 是独立进程（ADR-0037）：客户端用 stdio 拉起它，它把 MCP 的
+`tools/call` 原样转成上面那张命令表里的一条，经 `control.sock` 送回引擎。
+
+```jsonc
+// 客户端配置
+{ "mcpServers": { "voxficere": { "command": "voxficere-mcp" } } }
+
+// 入站（客户端 → server）
+{"jsonrpc":"2.0","id":2,"method":"tools/call",
+ "params":{"name":"set_effect","arguments":{"effect":"bass","value":6}}}
+// 出站：结果包成 MCP 的 content，工具失败用 isError 而不是 JSON-RPC error
+{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"…"}],"isError":false}}
+```
+
+21 个工具与 21 条命令一一对应，参数结构完全相同；`initialize` 回显客户端请求的
+`2024-11-05`/`2025-03-26`/`2025-06-18`，其余版本回最新的已知修订。stdout 只走协议，
+诊断一律 stderr。
 
 ## 持久化
 
@@ -101,13 +123,16 @@ UI、CLI、控制通道、将来的 MCP 都是它的客户端。
 ## crate 依赖
 
 ```
-apps/voxficere      → engine, automation, ui-egui
-apps/voxficere-cli  → automation, engine
-ui-egui   (L6)      → engine, model
-automation(L5)      → engine
+apps/voxficere      → engine, automation, ui-egui, desktop, audio-io
+apps/voxficere-cli  → format, engine
+apps/voxficere-mcp  → automation（只有 `mcp` 模块，不碰引擎）
+ui-egui   (L6)      → automation, model
+desktop   (L6)      → automation（只产出意图）
+automation(L5)      → engine, format   （socket 服务端、客户端与 MCP）
 engine    (L4)      → model, format, dsp, audio-io
-audio-io  (L2)      → model            (+ pipewire，M1)
+audio-io  (L2)      → dsp              (+ pipewire)
 format    (L1)      → model            (+ serde, toml)
+dsp       (L1)      → —                （零外部依赖，可离线对拍）
 dsp       (L1)      → —                (纯数值，无 IO)
 model     (L0)      → serde
 ```

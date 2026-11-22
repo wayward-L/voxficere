@@ -11,8 +11,9 @@ Linux 重写：保持音频处理对等，UI 与平台接缝完全重做。
 **M0–M5 已完成**，`cargo xtask ci` 全绿。虚拟输出设备 `voxficere` 接管系统默认输出，
 DSP 链与 C++ 参考逐样本一致（EQ 5/10/15/20/31 段、五个效果、主增益/平衡/音量均衡），
 21 条命令经控制通道暴露，egui 主界面与托盘/热键都走同一条通道，预设与设置会持久化，
-`.deb` 打包与开机自启已接通。M6 进行中：频谱可视化已完成（`spectrum.get` + EQ 面板
-十段柱），剩下 MCP server、多语言与 Flatpak/玲珑评估，范围与验收见 [ROADMAP.md](ROADMAP.md)。
+`.deb` 打包与开机自启已接通。M6 进行中：频谱可视化（`spectrum.get` + EQ 面板十段柱）
+与 MCP server（独立 `voxficere-mcp`，21 个工具）已完成，剩下多语言与 Flatpak/玲珑评估，
+范围与验收见 [ROADMAP.md](ROADMAP.md)。
 
 ## 构建
 
@@ -46,6 +47,21 @@ cargo run -p voxficere -- --command '{"id":"app.status"}'
 cargo run -p voxficere -- --restore-default
 ```
 
+## MCP（可选）
+
+`voxficere-mcp` 是一个 MCP server：客户端用 stdio 拉起它，它把工具调用转成控制通道
+命令。它不内嵌进主进程，也不会替你启动 voxficere——实例没跑时 `initialize` 与
+`tools/list` 照常工作，`tools/call` 会回「voxficere 没在跑」。
+
+```jsonc
+// MCP 客户端配置（Claude Desktop 等）
+{ "mcpServers": { "voxficere": { "command": "voxficere-mcp" } } }
+```
+
+21 个工具与 21 条命令一一对应（`get_status`、`set_effect`、`load_preset`、
+`get_spectrum`……），参数结构就是命令参数结构。决策与代价见
+[docs/decisions.md](docs/decisions.md) 的 ADR-0037。
+
 ## 排错
 
 - **窗口不出现 / 日志里 `glutin error: [2] BadValue`**：图形栈建不出 GL 上下文
@@ -69,11 +85,12 @@ crates/format     L1  .fac 读写（交换格式）、.vxf 原生预设、配置
 crates/dsp        L1  DfxDsp 端口：PEQ / Aural / Wide / Lex / Maximizer / Dly / Play
 crates/audio-io   L2  PipeWire 图：虚拟 sink 节点、播放流、设备枚举、格式转换
 crates/engine     L4  命令注册表 + 会话 + 持久化（engine.execute(id, params)）
-crates/automation L5  控制通道（JSONL）+ 将来的 MCP server
+crates/automation L5  控制通道（JSONL）+ MCP 适配（stdio JSON-RPC）
 crates/desktop    L6  托盘（SNI）与 X11 全局热键，只产出意图、不碰引擎
 crates/ui-egui    L6  egui 面板与 i18n（经控制通道驱动引擎，无特权）
 apps/voxficere        GUI 入口（含 --headless）
 apps/voxficere-cli    脚本/自动化入口
+apps/voxficere-mcp    MCP server（独立进程，客户端用 stdio 拉起）
 scripts/ci.sh         门禁入口（只读 ~/.cargo 时兜底用 .cargo-home）
 xtask                 layers / ci / licenses / assets / parity / e2e / package + 9 个 stage-*
 ```
@@ -83,7 +100,7 @@ xtask                 layers / ci / licenses / assets / parity / e2e / package +
 ## 文档
 
 - [ROADMAP.md](ROADMAP.md) — 里程碑、非目标、已知风险
-- [docs/decisions.md](docs/decisions.md) — 36 条设计决策与理由（ADR，注意推翻关系）
+- [docs/decisions.md](docs/decisions.md) — 37 条设计决策与理由（ADR，注意推翻关系）
 - [docs/architecture.md](docs/architecture.md) — 数据流、线程模型、命令通道、持久化
 - [docs/parity-plan.md](docs/parity-plan.md) — DSP 模块清单与对拍方案
 - [AGENTS.md](AGENTS.md) — 开发规范（对人和 agent 同样有效）
