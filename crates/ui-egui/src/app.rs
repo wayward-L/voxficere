@@ -42,7 +42,7 @@ use voxficere_automation::ControlClient;
 use voxficere_model::Effect;
 
 use crate::i18n::{Language, Strings};
-use crate::state::{self, Command, EngineSnapshot};
+use crate::state::{self, Command, EngineSnapshot, SpectrumSnapshot};
 use crate::theme::{self, Palette};
 use crate::{APP_NAME, Tokens, controls, equalizer, settings, widgets};
 
@@ -59,6 +59,12 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// `request_repaint_after` 保证至少每 250 ms 醒一次去 `try_event`；比每帧重绘
 /// 省电，又比 2 s 轮询跟手。
 const REPAINT_INTERVAL: Duration = Duration::from_millis(250);
+
+/// 频谱的采样节奏（约 30 Hz）。
+///
+/// DSP 侧的频谱每 40 ms 刷新一次，取 30 Hz 是为了柱子看起来连续、又不至于每帧
+/// 都发一次命令。它只在「上一帧真的画过」时才跑，见 `logic()`。
+const SPECTRUM_INTERVAL: Duration = Duration::from_millis(33);
 
 /// 内容区固定宽度（对齐 `FxProView::WIDTH`）。
 const CONTENT_WIDTH: f32 = 1040.0;
@@ -83,6 +89,15 @@ pub struct VoxficereApp {
     client: Option<ControlClient>,
     /// 最近一次 `app.status` 的解析结果。
     snapshot: EngineSnapshot,
+    /// 最近一次 `spectrum.get` 的解析结果（约 30 Hz 刷新，只用于画柱子）。
+    spectrum: SpectrumSnapshot,
+    /// 上次拉频谱的时刻。
+    last_spectrum: Instant,
+    /// 上一帧有没有真的画出去。
+    ///
+    /// `logic()` 在窗口隐藏/最小化时也会跑，但那时不需要 30 Hz 的频谱轮询——
+    /// 用这个标志把「窗口在画」当作拉数据的前提，省掉托盘里的无谓唤醒。
+    painted_last_frame: bool,
     /// 用户预设名（`preset.list` 的 `presets`）。
     presets_user: Vec<String>,
     /// 内置预设名（`preset.list` 的 `builtin`）。
@@ -200,6 +215,9 @@ impl VoxficereApp {
         let mut app = Self {
             client: None,
             snapshot: EngineSnapshot::default(),
+            spectrum: SpectrumSnapshot::default(),
+            last_spectrum: Instant::now(),
+            painted_last_frame: false,
             presets_user: Vec::new(),
             presets_builtin: Vec::new(),
             current_preset: None,
@@ -342,6 +360,20 @@ impl VoxficereApp {
             self.adopt_engine_language();
         }
         self.last_poll = Instant::now();
+    }
+
+    /// 拉一次频谱电平；无论成败都刷新 `last_spectrum`。
+    ///
+    /// 失败不乱写错误：`call()` 会把错误写进顶行，但一个 30 Hz 的装饰性读数
+    /// 不值得把「连接断了」重复刷 30 次——`poll()` 那条 2 秒的兜底已经负责报错。
+    fn poll_spectrum(&mut self) {
+        if self.client.is_none() {
+            return;
+        }
+        if let Some(result) = self.call(state::spectrum()) {
+            self.spectrum = SpectrumSnapshot::from_result(&result);
+        }
+        self.last_spectrum = Instant::now();
     }
 
     /// 采用引擎记住的语言（用户上次选过的），没有偏好就保持当前探测结果。
@@ -517,8 +549,20 @@ impl eframe::App for VoxficereApp {
         if self.drain_events() || self.last_poll.elapsed() >= POLL_INTERVAL {
             self.poll();
         }
+        // 频谱只在窗口真的在画的时候拉（约 30 Hz）：托盘里隐藏窗口时不该有
+        // 每秒三十次的 socket 往返。`painted_last_frame` 由 `ui()` 置位、这里消费。
+        let painted = std::mem::take(&mut self.painted_last_frame);
+        let live = painted && self.client.is_some();
+        if live && self.last_spectrum.elapsed() >= SPECTRUM_INTERVAL {
+            self.poll_spectrum();
+        }
         // 事件是推着来的，比较频繁地重绘一次窗口去收事件；状态兜底轮询慢一些。
-        context.request_repaint_after(REPAINT_INTERVAL);
+        // 窗口在画且有连接时按频谱节奏重绘，否则回到 250 ms。
+        context.request_repaint_after(if live {
+            SPECTRUM_INTERVAL
+        } else {
+            REPAINT_INTERVAL
+        });
     }
 
     /// 画整个窗口（FxSound 布局），再画设置窗口与对话框；最后统一执行动作。
@@ -559,6 +603,8 @@ impl eframe::App for VoxficereApp {
         for action in actions {
             self.handle(action, &context);
         }
+        // 本帧确实画出去了：`logic()` 据此决定下一帧要不要按 30 Hz 拉频谱。
+        self.painted_last_frame = true;
     }
 }
 
@@ -629,7 +675,14 @@ impl VoxficereApp {
                 .max_rect(eq_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        for event in equalizer::show(&mut eq_ui, &snapshot, enabled, self.strings, palette) {
+        for event in equalizer::show(
+            &mut eq_ui,
+            &snapshot,
+            &self.spectrum,
+            enabled,
+            self.strings,
+            palette,
+        ) {
             let equalizer::EqEvent::Band {
                 index,
                 frequency_hz,

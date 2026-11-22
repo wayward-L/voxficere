@@ -59,6 +59,60 @@ pub struct EngineSnapshot {
     pub revision: u64,
 }
 
+/// 频谱段数：与 `voxficere-dsp` 的 `NUM_BANDS` 对应。
+///
+/// 这里重复一份是为了不让 UI 依赖 dsp crate——界面只需要知道「画几根柱子」。
+/// 解析按 `bands` 数组的实际长度截断/补零，所以上游改段数不会把界面弄崩，
+/// 最坏也就是少画或空几根。
+pub const SPECTRUM_BANDS: usize = 10;
+
+/// 十段频谱读数（`spectrum.get` 的解析结果）。
+///
+/// `available` 为假表示没有音频图在跑（`--command` 模式、图启动失败）：
+/// 界面据此决定画柱子还是留空，不把「没有流」显示成一排假柱子。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpectrumSnapshot {
+    /// 十段电平，0..1。
+    pub bands: [f32; SPECTRUM_BANDS],
+    /// 是否有音频图在提供数据。
+    pub available: bool,
+}
+
+impl Default for SpectrumSnapshot {
+    /// 连上之前、或服务端重启期间：全零 + 不可用。
+    fn default() -> Self {
+        Self {
+            bands: [0.0; SPECTRUM_BANDS],
+            available: false,
+        }
+    }
+}
+
+impl SpectrumSnapshot {
+    /// 解析 `spectrum.get` 的返回值。
+    ///
+    /// 缺字段、非数字、NaN 一律按 0：频谱是装饰性读数，不该因为一个坏值让面板
+    /// 整块画不出来；超过十段截断，少几段补零。
+    pub fn from_result(result: &Value) -> Self {
+        let mut bands = [0.0; SPECTRUM_BANDS];
+        if let Some(values) = result.get("bands").and_then(Value::as_array) {
+            for (slot, value) in bands.iter_mut().zip(values.iter()) {
+                *slot = match value.as_f64() {
+                    Some(value) if value.is_finite() => value.clamp(0.0, 1.0) as f32,
+                    _ => 0.0,
+                };
+            }
+        }
+        Self {
+            bands,
+            available: result
+                .get("available")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
+    }
+}
+
 impl Default for EngineSnapshot {
     /// 连上引擎之前、或某个字段没给时的兜底值。
     ///
@@ -300,6 +354,15 @@ pub fn status() -> Command {
     Command::new("app.status", Value::Null)
 }
 
+/// 读十段频谱电平（`spectrum.get`：只读、无参数）。
+///
+/// 与 `status()` 不同，这条会被界面以约 30 Hz 轮询；引擎侧是无锁读，不进
+/// `revision`，服务端也不会为它广播 `state.changed`（见 `automation::server` 的
+/// `READ_ONLY`）。
+pub fn spectrum() -> Command {
+    Command::new("spectrum.get", Value::Null)
+}
+
 /// 选择输出设备；`None` = 跟随系统默认（引擎把 `name: null` 翻译成清除选择）。
 ///
 /// 返回 `{selected, revision}`，不含完整快照，界面靠轮询纠正下拉框显示。
@@ -336,6 +399,50 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn parses_spectrum_and_survives_bad_values() {
+        // 正常形状。
+        let mut bands = Vec::new();
+        for index in 0..SPECTRUM_BANDS {
+            bands.push(json!(index as f64 / SPECTRUM_BANDS as f64));
+        }
+        let parsed = SpectrumSnapshot::from_result(&json!({
+            "bands": bands,
+            "available": true,
+        }));
+        assert!(parsed.available);
+        assert!((parsed.bands[9] - 0.9).abs() < 1e-6);
+
+        // 缺字段 / 类型不对 / NaN / 越界：一律不 panic，按 0 与「不可用」处理。
+        let parsed = SpectrumSnapshot::from_result(&json!({}));
+        assert!(!parsed.available);
+        assert_eq!(parsed.bands, [0.0; SPECTRUM_BANDS]);
+
+        let parsed = SpectrumSnapshot::from_result(&json!({
+            "bands": [null, "x", 5.0, -1.0],
+            "available": "yes",
+        }));
+        assert!(!parsed.available);
+        // 5.0 与 -1.0 被钳到 1.0 与 0.0，其余（null/"x"）与缺位补零。
+        assert_eq!(
+            parsed.bands,
+            [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+
+        // 多出来的段被截断（上游若改段数，界面也不炸）。
+        let long: Vec<Value> = (0..20).map(|_| json!(1.0)).collect();
+        let parsed = SpectrumSnapshot::from_result(&json!({ "bands": long, "available": true }));
+        assert_eq!(parsed.bands, [1.0; SPECTRUM_BANDS]);
+    }
+
+    #[test]
+    fn spectrum_command_has_no_params() {
+        // 契约：`spectrum.get` 无参数，界面不拼任何字段（引擎那边也是无参分支）。
+        let command = spectrum();
+        assert_eq!(command.id, "spectrum.get");
+        assert!(command.params.is_null());
+    }
 
     #[test]
     fn parses_a_status_result() {

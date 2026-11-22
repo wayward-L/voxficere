@@ -16,7 +16,7 @@ use eframe::egui;
 use voxficere_model::DEFAULT_BAND_FREQUENCIES;
 
 use crate::i18n::Strings;
-use crate::state::EngineSnapshot;
+use crate::state::{EngineSnapshot, SPECTRUM_BANDS, SpectrumSnapshot};
 use crate::theme::{self, Palette};
 use crate::widgets;
 
@@ -56,6 +56,7 @@ pub enum EqEvent {
 pub fn show(
     ui: &mut egui::Ui,
     snapshot: &EngineSnapshot,
+    spectrum: &SpectrumSnapshot,
     enabled: bool,
     strings: &Strings,
     palette: &Palette,
@@ -64,6 +65,8 @@ pub fn show(
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(PANEL_WIDTH, PANEL_HEIGHT), egui::Sense::hover());
     theme::paint_panel(ui.painter(), rect, palette);
+    // 频谱画在最底层：网格与响应曲线要压在柱子上才看得清（对齐上游「有频谱」形态）。
+    paint_spectrum(ui.painter(), rect, spectrum, enabled, palette);
 
     // 未连接时快照没有频段：按模型默认 10 段（增益 0）画骨架滑块，让布局
     // 与 FxSound 一致（EQ 恒在）；拖动仍走命令通道，失败会顶栏报错——不伪造
@@ -199,6 +202,7 @@ pub fn show(
             ),
         );
         ui.painter().rect_filled(cover, 6.0, palette.panel_bg);
+        paint_spectrum(ui.painter(), rect, spectrum, enabled, palette);
         paint_grid(ui.painter(), rect, count, palette);
         paint_curve(
             ui.painter(),
@@ -224,6 +228,49 @@ fn format_frequency(frequency: f32) -> String {
             format!("{k:.1}k")
         }
     }
+}
+
+/// 十段频谱柱（画在网格与曲线之下）。
+///
+/// 柱宽按面板等分，与 EQ 的段数无关：上游的频谱也是固定十段、固定对数分段，
+/// 换 EQ 段数不会改变频谱的柱子。`available` 为假时整块留空——没有音频图时
+/// 画一排零高柱子没有意义，真要显示也应该是「没有信号」而不是「信号为零」。
+fn paint_spectrum(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    spectrum: &SpectrumSnapshot,
+    enabled: bool,
+    palette: &Palette,
+) {
+    if !spectrum.available {
+        return;
+    }
+    let area = curve_area(rect);
+    let column = area.width() / SPECTRUM_BANDS as f32;
+    let bar_width = (column * 0.6).max(2.0);
+    // 低透明度强调色：柱子在曲线和滑块后面，太亮会把可编辑的控件压下去。
+    let color = if enabled {
+        with_alpha(palette.accent, 64)
+    } else {
+        with_alpha(palette.text_disabled, 40)
+    };
+    for (index, level) in spectrum.bands.iter().enumerate() {
+        let height = level.clamp(0.0, 1.0) * area.height();
+        if height <= 0.5 {
+            continue;
+        }
+        let left = area.left() + column * index as f32 + (column - bar_width) / 2.0;
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(left, area.bottom() - height),
+            egui::pos2(left + bar_width, area.bottom()),
+        );
+        painter.rect_filled(bar, 2.0, color);
+    }
+}
+
+/// 给颜色换一个 alpha（egui 没有现成的「保留 rgb」构造，这里手工拆）。
+fn with_alpha(color: egui::Color32, alpha: u8) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
 /// 网格：0 dB 中线（亮）+ ±6/±12 参考线（暗）+ 每段一条竖线（极暗）。
@@ -393,5 +440,49 @@ mod tests {
         assert_eq!(format_frequency(1250.0), "1.2k");
         assert_eq!(format_frequency(1300.0), "1.3k");
         assert_eq!(format_frequency(13_000.0), "13k");
+    }
+
+    /// 频谱柱只在 `available` 时画，且十段各一根。
+    ///
+    /// 用无窗口的 `Context::run` 跑一帧，数返回的 `Rect` 形状里有几块是我们的
+    /// 强调色（低透明度）。这比截图比对便宜，又比「只要不 panic」有实质断言。
+    #[test]
+    fn spectrum_bars_are_painted_only_when_available() {
+        fn bar_count(available: bool) -> usize {
+            let context = egui::Context::default();
+            let spectrum = SpectrumSnapshot {
+                bands: [0.5; SPECTRUM_BANDS],
+                available,
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 640.0),
+                )),
+                ..Default::default()
+            };
+            // egui 0.36 把「跑一帧」拆成 run_ui（直接给一个 Ui）；不用 begin_pass/end_pass，
+            // 那套要求调用方自己处理 pass 的配对。
+            let mut output = context.run_ui(input, |ui| {
+                let snapshot = EngineSnapshot::default();
+                let strings = crate::i18n::Strings::for_language(crate::i18n::Language::English);
+                let _ = show(ui, &snapshot, &spectrum, true, strings, &theme::DARK);
+            });
+            let bar_color = with_alpha(theme::DARK.accent, 64);
+            let count = output
+                .shapes
+                .iter()
+                .filter(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) => rect.fill == bar_color,
+                    _ => false,
+                })
+                .count();
+            // 没有渲染后端来消费字体图集的增量，不清掉会在 drop 时 panic。
+            output.textures_delta.clear();
+            count
+        }
+
+        assert_eq!(bar_count(false), 0, "没有音频图时不该画柱子");
+        assert_eq!(bar_count(true), SPECTRUM_BANDS, "可用时十段各一根");
     }
 }
